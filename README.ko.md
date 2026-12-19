@@ -1,72 +1,80 @@
-# Aside Bridge 한국어 가이드
+# Aside Bridge 한국어 설치 가이드
 
-Telegram에서 `/run example`을 보내면 내 Mac에서 Aside가 실행되고 Telegram으로 결과 알림이 옵니다. 매일 반복하고 싶다면 **Hermes 또는 Paseo 중 한 곳**에 예약하세요. 별도 서버나 npm 패키지는 필요 없습니다.
+Windows와 Mac에서 Telegram 개인 봇으로 내 컴퓨터의 Aside를 실행합니다. **Hermes나 Paseo는 따로 설치할 필요가 없습니다.**
 
-공식 Aside 제품이 아닙니다. Pro를 활성화하거나 사용량을 늘리지 않습니다. [로컬 CLI](https://aside.com/developers)를 사용할 수 있는 계정이 필요하며 [요금제](https://aside.com/pricing), [이용약관](https://aside.com/policy/terms), 연결한 모델의 비용과 한도는 그대로 적용됩니다.
+## 가장 쉬운 시작 방법
 
-## 1. 내 봇 연결하기
+아래 문장을 복사해 Aside에 보내세요.
 
-1. Mac에 Node.js 24 이상을 준비합니다. Aside의 **Settings → Developers**에서 CLI를 설치하고 `aside --version`과 `aside account list`로 사용할 계정을 확인합니다.
-2. Telegram [@BotFather](https://t.me/BotFather)에서 `/newbot`을 보내 **새 전용 봇**을 만듭니다. 다른 서비스가 사용 중인 봇은 쓰지 마세요.
-3. 다음 명령으로 내려받고 코드를 검토한 뒤 테스트와 설치를 진행합니다.
+> https://github.com/sojuhub/aside-bridge 이거 설치해 줘. 저장소의 SKILL.md를 읽고 내 컴퓨터를 확인한 다음, 전용 Telegram 봇 만들기와 토픽 연결, 첫 작업 테스트까지 안내해 줘.
 
-```bash
-git clone https://github.com/sojuhub/aside-bridge.git
-cd aside-bridge
+링크 자체가 프로그램을 설치하지는 않습니다. 로컬 도구를 사용할 수 있는 에이전트가 설치를 돕습니다. **봇 생성 마무리와 토큰 입력은 직접 하세요.** 토큰과 연결 링크를 채팅, GitHub 이슈, 스크린샷에 올리지 마세요.
+
+## 직접 설치하기
+
+1. [Aside 데스크톱](https://docs.aside.com/help/get-started)이 실행되는 Mac(macOS 15 이상) 또는 Windows 10 22H2 이상·11 PC가 필요합니다. Linux 서버나 WSL 대신 실제 브라우저가 실행되는 컴퓨터에서 진행하세요.
+2. Node.js가 없으면 [Node.js 24 LTS](https://nodejs.org/en/download)를 설치하세요. SQLite를 포함한 22.13 이상도 지원합니다. Aside의 **Settings → Developers**에서 CLI를 설치하고 터미널을 다시 여세요. `aside account list`로 사용할 계정을 확인합니다.
+3. GitHub의 **Code → Download ZIP**으로 받아 계속 사용할 폴더에 압축을 푸세요. Git은 필수가 아닙니다. 코드를 검토한 뒤 Windows는 `setup.cmd`를 더블클릭하고, Mac은 해당 폴더에서 터미널을 열고 `bash setup.sh`를 실행하세요. 두 환경 모두 아래 명령으로 검사 후 설치할 수도 있습니다.
+
+```text
+node install.mjs --check
 node --test bridge.test.mjs
-bash setup.sh
+node install.mjs
 ```
 
-4. 계정(예: `u0`)을 입력하고, 화면에 보이지 않는 입력란에 봇 토큰을 붙여 넣습니다. 터미널에 뜬 개인 링크를 3분 안에 열어 **Start**를 누릅니다. 먼저 연결한 사람이 소유자가 되므로 링크를 공유하지 마세요.
-5. 아래 명령을 실행한 뒤 Telegram에서 `/jobs`, `/run example`, `/status`를 차례로 보내세요. `doctor`는 CLI 설치와 봇 연결만 확인하므로 실제 Aside 화면과 Telegram 회신도 확인하세요.
+첫 줄은 점검만 합니다. 기존 연결이 있으면 새 봇을 만들지 않습니다.
 
-```bash
-node bridge.mjs doctor
-node bridge.mjs bot
+## 전용 봇과 토픽 연결
+
+1. 마법사에 사용할 Aside 계정(예: `u0`)을 입력합니다. [공식 @BotFather](https://t.me/BotFather)를 열고 `/newbot`을 보냅니다. 마법사가 제안하는 이름과 고유 사용자명을 사용하거나 직접 정하세요. 다른 서비스·웹훅·Aside Channels에 연결한 봇은 사용하지 마세요.
+2. BotFather에서 받은 토큰을 내 컴퓨터의 `Bot token (hidden)` 입력란에만 붙여 넣으세요. 화면에 글자가 안 보이는 게 정상입니다. 다음으로 표시되는 개인 링크를 3분 내에 열고 **Start**를 누르세요. 링크를 먼저 연 사람이 연결되므로 공유하면 안 됩니다.
+3. `Enable and connect ...`에서 Enter를 누르면 **봇과의 개인 대화 안에 토픽 세 개**를 만들고 각 토픽에 확인 메시지를 보냅니다. 별도 그룹이나 공용 관리 봇은 필요 없습니다. 처음부터 토픽 없이 쓰려면 `n`을 입력하세요.
+
+| 토픽 | 역할 |
+| --- | --- |
+| Direct tasks | 직접 지시한 작업. 연결된 토픽 안에서 물어보면 그곳에 답합니다. |
+| Scheduled reports | 매일 예약된 작업의 결과 알림 |
+| Action needed | 확인이 필요한 실행 오류. 통신 실패 시에는 로컬 상태도 확인하세요. |
+
+4. `Run this example now?`에 `y`를 입력하면 example.com의 제목을 확인하고 Telegram으로 완료 알림을 보냅니다. 모델 사용료가 들 수 있습니다. `Start the listener here?`에 `y`를 입력하면 명령 수신을 시작합니다. Telegram에서 `/jobs`를 보내 보세요. 예제 실행을 건너뛰었다면 `/run example`을 보내고 Aside와 Telegram 양쪽에서 확인하세요.
+5. 다음에는 `node bridge.mjs bot`으로 다시 시작합니다. 한 번에 수신기 하나만 실행하세요. PC가 깨어 있고 인터넷과 Aside가 연결되어 있어야 합니다. 창을 닫거나 Ctrl+C를 누르면 수신과 내장 예약이 멈춥니다. 로그인 시 자동 시작되지는 않습니다.
+
+### 연결 확인과 복구
+
+- `node bridge.mjs doctor`는 CLI와 Telegram 연결만 확인합니다. 실제 브라우저 로그인 성공과 다릅니다.
+- `node bridge.mjs topics list`에서 세 항목이 각각 다른 번호와 `verified`로 표시되는지 확인하세요. `node bridge.mjs topics test`는 각 토픽에 새 확인 메시지를 보냅니다.
+- 토픽 모드가 꺼져 있다면 BotFather에서 해당 봇의 개인 토픽을 켜고 `node bridge.mjs topics setup`을 실행하세요. 기존에 검증된 토픽은 다시 만들지 않습니다.
+- 생성 결과가 불분명하면 Telegram에서 실제 토픽부터 확인하세요. 없다면 직접 만들고, 토픽 링크가 `https://t.me/BOT_NAME/123`이라면 `node bridge.mjs topics bind tasks 123`처럼 실제 번호와 역할(`tasks`, `reports`, `alerts`)로 연결하세요. 확인 메시지 접수 후 `topics setup`을 다시 진행합니다. 토픽은 메시지 분류용입니다. 작업마다 새 Aside 세션이 시작됩니다.
+
+## 매일 오전 9시 예약하기
+
+기존 예약은 원래 쓰던 도구에서 관리합니다. **같은 작업을 두 곳에 등록하지 마세요.** `node bridge.mjs schedulers`로 설치된 도구를 확인할 수 있지만 서비스 가동 여부는 별도입니다.
+
+**예약 도구가 없다면:** 봇을 실행해 두고 같은 폴더에서 두 번째 터미널을 열어 다음을 실행하세요. 첫 줄은 실제 등록입니다.
+
+```text
+node bridge.mjs schedule add example 09:00 local
+node bridge.mjs schedule list
 ```
 
-Mac이 켜져 있고 인터넷에 연결되어 있으며 Aside가 열려 있어야 합니다. 터미널에서 Ctrl+C를 누르면 Telegram 수신만 꺼집니다. 외부 예약은 별도로 중지해야 합니다.
+`local`은 PC의 시간대입니다. `Asia/Seoul`처럼 지정해도 됩니다. Telegram의 `/schedules`는 내장 예약만 보여 줍니다. 삭제는 `node bridge.mjs schedule remove example`입니다. 작업 이름당 하루 한 번만 지원합니다. 다른 작업 중이거나 절전 상태여서 10분 이상 지났거나 날짜가 바뀌면 놓친 작업을 소급 실행하지 않습니다.
 
-## 2. 내 작업 추가하기
+**기존 도구가 있다면:** 아래에서 한 가지만 선택합니다. `plan`은 명령을 보여 줄 뿐 등록하지 않습니다. 중복 여부를 확인한 뒤 출력된 내용을 검토하고 Windows는 PowerShell, Mac은 Bash에서 한 번 실행합니다. 등록 후 해당 도구에서 ID·시각·첫 결과를 확인하세요.
 
-`~/.aside-bridge/config.json`의 `jobs`에 다음처럼 항목을 추가하세요. 기존 `example`과 다른 설정은 유지합니다. 파일 저장 후 봇을 재시작하고 `/run news`를 보내세요.
-
-```json
-"news": "https://news.ycombinator.com 첫 화면의 상위 기사 3개 제목과 링크를 한국어로 정리해 줘. 게시나 댓글은 하지 마."
-```
-
-- **기본 설정:** 등록된 작업만 실행하고 완료 알림만 보냅니다. 원문은 Aside에서 확인합니다.
-- `shareAnswers`를 `true`로 바꾸면 답변 앞부분 최대 3,500자를 별도 필터 없이 전송합니다. Telegram 봇 대화는 종단 간 암호화되지 않습니다.
-- `allowAsk`를 `true`로 바꾸면 `/ask 오늘 서울 날씨를 찾아줘`처럼 자유롭게 지시할 수 있습니다. Telegram 계정에 로그인된 브라우저 작업 권한을 주는 셈입니다. `guard`도 읽기 전용은 아닙니다. 전용 프로필과 공개 정보 조회를 권장합니다.
-
-## 3. 매일 오전 9시에 실행하기
-
-**Mac의 같은 사용자 계정에서 한 가지만 선택하세요.** 아래 `plan`은 명령을 보여 줄 뿐 등록하지 않습니다. 기존 예약과 중복이 없는지 확인하고, 출력된 명령을 검토한 뒤 Bash에서 한 번만 실행하세요. 설치 경로를 바꾸면 예약도 수정해야 합니다.
-
-**Hermes:** 추가 에이전트 없이 스크립트로 실행합니다. `--timezone`을 지원하는 최신 버전과 실행 중인 스케줄러가 필요합니다.
-
-```bash
-hermes cron list
+```text
 node bridge.mjs plan hermes example 09:00 Asia/Seoul
-```
-
-**Paseo:** 매번 새 에이전트를 실행하므로 모델 비용이 추가될 수 있습니다. `codex`를 본인의 제공자로 바꾸세요.
-
-```bash
-paseo schedule ls --all
 node bridge.mjs plan paseo example 09:00 Asia/Seoul codex
 ```
 
-등록 후 해당 도구에서 작업 ID·다음 실행 시각·시간대와 첫 실제 회신을 확인하세요. 밴쿠버 기준은 `America/Vancouver`입니다. 같은 작업 이름은 현지 날짜별 한 번만 예약 실행됩니다. 여러 번 실행하거나 누락분을 소급하는 용도가 아닙니다.
+Hermes는 `--timezone`과 `--no-agent` 지원이 필요합니다. Paseo는 본인의 제공자로 `codex`를 바꾸세요. 별도 에이전트 비용이 발생할 수 있습니다. Mac은 `node bridge.mjs plan mac example 09:00`으로 launchd를 선택할 수도 있습니다. 외부 예약은 수신기를 꺼도 별도로 남습니다. [외부 예약과 해제 방법](README.md)
 
-**말로 예약하려면:** 설치 폴더의 [SKILL.md](SKILL.md)를 로컬 에이전트에 지정하고 “aside-bridge 스킬로 example을 매일 서울 시간 오전 9시에 Hermes에서 실행하도록 중복 확인 후 예약해 줘”라고 요청하세요. 스킬은 예약 방법을 안내하며 봇 자체에 예약 관리 명령을 추가하지 않습니다.
+## 작업 추가와 안전 설정
 
-## 문제가 생겼을 때
+사용자 홈 폴더의 `.aside-bridge/config.json`에서 `jobs`에 작업을 추가하고 수신기를 다시 시작하세요. 기존 계정과 경로는 유지하세요. 예를 들어 `jobs` 안에 `"news": "https://news.ycombinator.com 첫 기사 제목 3개를 알려줘. 게시하지 마."`를 추가하면 `/run news`를 사용할 수 있습니다.
 
-- 실행 중에는 다른 작업을 대기열에 넣지 않습니다. `/run`을 새로 보내면 별개 작업입니다.
-- `started`에서 멈췄다면 `node bridge.mjs status`로 ID를 확인하세요. 시간 초과 후에도 Aside가 계속 실행될 수 있습니다. 실제 작업이 끝났는지 확인하고 나서만 `node bridge.mjs resolve 실행ID inspected`로 기록을 닫으세요. 재실행하지 않습니다.
-- `delivery-unknown`은 전송 여부 미확인입니다. 원본 작업을 반복하지 말고 대화와 Aside 결과부터 확인하세요. `done`은 CLI 정상 종료와 Telegram의 메시지 접수만 뜻합니다.
-- 토큰은 `~/.aside-bridge/bot.key`에 평문으로 저장됩니다(권한 600). 설정 폴더를 GitHub나 채팅으로 공유하지 마세요. 유출 시 즉시 BotFather에서 폐기하세요.
-- 삭제할 때는 해당 예약과 수신기를 먼저 끄고 토큰을 폐기합니다. 진행 중인 작업이 없는지 확인한 뒤 생성된 Hermes 스크립트, `~/.aside-bridge`와 설치 폴더를 정리합니다.
+- `allowAsk: true`로 설정하면 `/ask 오늘 서울 날씨를 알려줘`처럼 자유롭게 지시할 수 있습니다. Telegram 계정에 로그인된 브라우저의 작업 권한을 주는 셈입니다. `guard`는 읽기 전용이 아닙니다.
+- `shareAnswers: true`이면 답변 앞부분 최대 3,500자를 필터 없이 전송합니다. 봇 대화는 종단 간 암호화되지 않습니다. 두 옵션은 기본으로 꺼져 있고 완료 여부만 전송합니다.
+- `node bridge.mjs status` 또는 `/status`로 최근 기록을 확인합니다. `started`에서 멈췄다면 실제 Aside 작업이 끝났는지 먼저 확인한 뒤 `node bridge.mjs resolve 실행ID inspected`로 기록만 닫으세요. `delivery-unknown`이면 결과부터 확인하세요. 재전송하려고 원래 작업을 반복하지 마세요.
+- Mac은 `bot.key`에 사용자 전용 권한으로 평문을 저장하고 Windows는 현재 사용자 DPAPI를 사용합니다. 설정 폴더를 공유하지 마세요. 삭제하려면 먼저 예약과 봇을 끄고 BotFather에서 토큰을 폐기한 뒤 로컬 상태와 설치 폴더를 정리하세요.
 
-테스트는 실제 계정 대신 모의 Telegram·CLI·Hermes를 사용합니다. Paseo는 명령 구문을 검사합니다. 실사용 전 각자 환경에서 로그인을 확인하고 예제부터 실행하세요. [영문 상세 안내](README.md)
+독립 오픈소스 도구입니다. Pro를 활성화하거나 기존 [요금제](https://aside.com/pricing)·[약관](https://aside.com/policy/terms)·모델 한도를 변경하지 않습니다. 모의 테스트와 실제 Telegram 전송은 다릅니다. Windows 명령 생성은 검사했지만 실제 Windows 기기에서 설치와 발송까지 검증하지는 않았습니다.

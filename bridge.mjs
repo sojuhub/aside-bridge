@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { windows, findTool, childEnv, keyData } from './platform.mjs';
 import { mkdirSync, readFileSync, writeFileSync, statSync, existsSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -13,7 +14,8 @@ const settings = join(root, 'config.json');
 const keyFile = join(root, 'bot.key');
 const script = fileURLToPath(import.meta.url);
 const taskName = /^[a-z][a-z0-9-]{0,39}$/;
-const hint = '/jobs • /run example • /status • /ask <task> (opt-in)';
+const privatePath = p => windows || !(statSync(p).mode & 0o077);
+const hint = '/jobs • /schedules • /run example • /status • /ask <task> (opt-in)';
 class Notice extends Error {}
 function check(ok, msg) { if (!ok) throw new Notice(msg); }
 function safe(err) { return err instanceof Notice ? err.message : 'Unexpected error. Check your local setup; no automatic replay.'; }
@@ -23,8 +25,27 @@ export function ledger(path) {
   db.exec(`PRAGMA busy_timeout=3000;
     CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, state TEXT, started INTEGER);
     CREATE UNIQUE INDEX IF NOT EXISTS single_flight ON runs(state) WHERE state='started';
+    CREATE TABLE IF NOT EXISTS topics (bot INTEGER,owner INTEGER,role TEXT,thread INTEGER,verified INTEGER DEFAULT 0,
+      PRIMARY KEY(bot,owner,role), UNIQUE(bot,owner,thread));
+    CREATE TABLE IF NOT EXISTS schedules (name TEXT PRIMARY KEY, time TEXT NOT NULL, zone TEXT NOT NULL, created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS offsets (bot INTEGER PRIMARY KEY, next INTEGER);`);
   return {
+    topics: cfg => db.prepare('SELECT role,thread,verified FROM topics WHERE bot=? AND owner=?').all(cfg.bot,cfg.owner),
+    reserve: (cfg,role) => db.prepare('INSERT OR IGNORE INTO topics(bot,owner,role) VALUES (?,?,?)').run(cfg.bot,cfg.owner,role).changes,
+    bind: (cfg,role,id,ok) => db.prepare('INSERT INTO topics VALUES (?,?,?,?,?) ON CONFLICT(bot,owner,role) DO UPDATE SET thread=excluded.thread,verified=excluded.verified').run(cfg.bot,cfg.owner,role,id,Number(ok)),
+    schedules: () => db.prepare('SELECT name,time,zone,created FROM schedules ORDER BY time,name').all(),
+    add(name,time,zone,now=Date.now()) {
+      check(typeof name==='string' && taskName.test(name) && /^([01]\d|2[0-3]):[0-5]\d$/.test(time),'Expected task and HH:MM (24h).');
+      dateKey(name,zone);
+      const out=db.prepare('INSERT OR IGNORE INTO schedules VALUES (?,?,?,?)').run(name,time,zone,now);
+      if (!out.changes) {
+        const old=db.prepare('SELECT time,zone FROM schedules WHERE name=?').get(name);
+        check(old.time===time && old.zone===zone,'Different time already registered. Check schedule list before removing the original.');
+      }
+    },
+    remove(name) { check(db.prepare('DELETE FROM schedules WHERE name=?').run(name).changes,'No matching built-in schedule.'); },
+    has: id => !!db.prepare('SELECT 1 FROM runs WHERE id=?').get(id),
+    busy: () => !!db.prepare("SELECT 1 FROM runs WHERE state='started'").get(),
     offset: bot => db.prepare('SELECT next FROM offsets WHERE bot=?').get(bot)?.next ?? 0,
     advance: (bot, next) => db.prepare('INSERT INTO offsets VALUES (?,?) ON CONFLICT(bot) DO UPDATE SET next=max(next,excluded.next)').run(bot,next),
     latest: () => db.prepare('SELECT id,state FROM runs ORDER BY rowid DESC LIMIT 1').get(),
@@ -64,19 +85,84 @@ export async function aside(cfg, prompt) {
   const { stdout } = await promisify(execFile)(cfg.aside, ['exec','--host','local','--account',cfg.account,
     '--permission','guard','--timeout','5m','--',prompt], {
     timeout:320000, maxBuffer:2**20, cwd:homedir(),
-    env:{HOME:homedir(),PATH:process.env.PATH,LANG:process.env.LANG || 'en_US.UTF-8'}
+    windowsHide:true,env:childEnv(homedir())
   });
   return stdout.trim() || 'CLI finished without a text answer. Check Aside.';
 }
 
-export async function run(ctx, id, prompt) {
+const topicNames={tasks:'Direct tasks',reports:'Scheduled reports',alerts:'Action needed'};
+const topicHints={tasks:'Send /jobs or /run example here.',reports:'Scheduled results arrive here. /schedules lists built-in times.',alerts:'Check /status here before retrying any failed run.'};
+const validId=n=>Number.isSafeInteger(n) && n>0;
+export function sender(api,cfg,db) {
+  return async (text,route='tasks')=>{
+    const rows=db.topics(cfg);
+    let thread;
+    if(rows.length) {
+      const row=rows.find(r=>r.role===route || r.thread===route);
+      check(row?.verified && validId(row.thread),'Topic not verified. Inspect node bridge.mjs topics list.');
+      thread=row.thread;
+    }
+    return post(api,cfg,text,thread);
+  };
+}
+async function post(api,cfg,text,thread) {
+  const msg=await api('sendMessage',{chat_id:cfg.owner,text,protect_content:true,
+    ...(thread ? {message_thread_id:thread}:{}),link_preview_options:{is_disabled:true}});
+  check(validId(msg?.message_id) && (!thread || (msg.chat?.id===cfg.owner && msg.message_thread_id===thread)),
+    'Delivery unknown. Check Telegram; topic receipt did not match.');
+  return msg;
+}
+export async function connectTopics(api,cfg,db,action='setup',role,number) {
+  const read=()=>db.topics(cfg);
+  const summary=()=>Object.keys(topicNames).map(key=>{
+    const row=read().find(r=>r.role===key);
+    return `${key}: ${!row?'not configured':row.thread===null?'creation unknown':row.thread+' '+(row.verified?'verified':'unverified')}`;
+  }).join('\n');
+  if(action==='list') return summary();
+  check(['setup','bind','test'].includes(action),'Use topics setup | list | test | bind ROLE THREAD_ID');
+  let bot=await api('getMe');
+  check(bot.id===cfg.bot && !(await api('getWebhookInfo')).url,'Check bot identity or webhook.');
+  if(!bot.has_topics_enabled && action==='setup') {
+    try { await api('setMySettings',{has_topics_enabled:true,has_topic_sidebar:true}); }
+    catch { /* A lost response can still mean the setting changed. Read it back. */ }
+    bot=await api('getMe');
+  }
+  check(bot.id===cfg.bot && bot.has_topics_enabled,'Enable private Topics for this bot in @BotFather, then run node bridge.mjs topics setup.');
+  if(action==='bind') {
+    const id=Number(number);
+    check(Object.hasOwn(topicNames,role) && validId(id) && /^\d+$/.test(number),'Use bind tasks|reports|alerts THREAD_ID');
+    check(!read().some(x=>x.role!==role && x.thread===id),'Topic already used.');
+    await post(api,cfg,topicHints[role],id);
+    db.bind(cfg,role,id,true); return summary();
+  }
+  for(const [key,title] of Object.entries(topicNames)) {
+    const row=read().find(r=>r.role===key);
+    if(row?.verified && action!=='test') continue;
+    let id=row?.thread;
+    if(!row && action==='setup') {
+      check(db.reserve(cfg,key),'A topic operation is already in progress.');
+      try {
+        const created=await api('createForumTopic',{chat_id:cfg.owner,name:title});
+        id=created?.message_thread_id;
+        if(validId(id)) db.bind(cfg,key,id,false);
+      } catch { throw new Notice(`Creation of ${key} uncertain. Inspect the bot; use topics bind, not another create.`); }
+    }
+    check(validId(id),`Missing ${key}. Inspect Telegram, bind the thread, then resume setup.`);
+    await post(api,cfg,topicHints[key],id);
+    db.bind(cfg,key,id,true);
+    if(key!=='alerts') await sleep(1100);
+  }
+  return summary();
+}
+
+export async function run(ctx, id, prompt, route='tasks') {
   if (!ctx.db.claim(id)) return 'Already completed. No repeat.';
   let answer;
   try { answer = await ctx.execute(ctx.cfg,prompt); }
   catch { throw new Notice(`Unresolved ${id}. Aside may still be running. Inspect locally; no replay.`); }
   try {
     const text = ctx.cfg.shareAnswers === true ? answer : 'CLI finished. Read the answer in Aside.';
-    const receipt = await ctx.send(`[${id}]\n` + (text.length>3500 ? text.slice(0,3500)+'\n[truncated]' : text));
+    const receipt = await ctx.send(`[${id}]\n` + (text.length>3500 ? text.slice(0,3500)+'\n[truncated]' : text),route);
     check(receipt?.message_id, 'No receipt.');
   } catch {
     ctx.db.finish(id,'delivery-unknown');
@@ -92,6 +178,8 @@ export async function handle(ctx, update, now=Date.now()) {
       m.from.is_bot || m.forward_origin || m.via_bot || typeof m.text !== 'string') return;
   if (!Number.isSafeInteger(m.date) || Math.abs(now/1000-m.date)>600) return 'Expired. Send a new command.';
   const text = m.text.trim();
+  if (m.message_thread_id && db.topics(cfg).length && !db.topics(cfg).some(r=>r.thread===m.message_thread_id && r.verified)) return;
+  if (text==='/schedules') return scheduleList(db);
   if (text==='/jobs') return Object.keys(cfg.jobs).join(', ') || 'No tasks configured.';
   if (text==='/status') {
     const last=db.latest();
@@ -102,7 +190,7 @@ export async function handle(ctx, update, now=Date.now()) {
   else if (text.startsWith('/ask ') && cfg.allowAsk===true) prompt=text.slice(5);
   else return hint;
   check(prompt.length<=3000,'Task too long.');
-  return run(ctx, `dm-${cfg.bot}-${update.update_id}`,prompt);
+  return run(ctx, `dm-${cfg.bot}-${update.update_id}`,prompt,m.message_thread_id||'tasks');
 }
 
 function job(cfg,name) {
@@ -113,10 +201,32 @@ function job(cfg,name) {
 function poll(api,offset) {
   return api('getUpdates',{offset,timeout:25,limit:10,allowed_updates:['message']});
 }
+export function scheduleList(db) {
+  return db.schedules().map(x=>x.name+' '+x.time+' '+x.zone).join('\n') || 'No built-in schedules.';
+}
+// One local date per task. A short grace period covers Telegram polling and brief sleeps.
+export async function tick(ctx,now=new Date()) {
+  for(const item of ctx.db.schedules()) {
+    const {name,time,zone,created}=item;
+    const id=dateKey(name,zone,now);
+    if(ctx.db.has(id) || ctx.db.busy()) continue;
+    const timeZone=zone==='local'?undefined:zone;
+    const local=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone}).format(now);
+    const mins=x=>Number(x.slice(0,2))*60+Number(x.slice(3));
+    const late=mins(local)-mins(time);
+    if(late<0 || late>=10 || created>now.getTime()-late*60000-now.getSeconds()*1000-now.getMilliseconds()) continue;
+    try { await run(ctx,id,job(ctx.cfg,name),'reports'); }
+    catch(e) {
+      console.error(safe(e));
+      if(!safe(e).startsWith('Delivery unknown') && ctx.db.has(id)) await ctx.send(safe(e),'alerts').catch(()=>{});
+    }
+  }
+}
 async function listen(ctx,api) {
   const {db,cfg}=ctx;
   console.log('Listening for private commands. Ctrl+C to stop.');
   for (;;) {
+    await tick(ctx);
     let batch;
     try { batch=await poll(api,db.offset(cfg.bot)); }
     catch(e) {
@@ -127,10 +237,10 @@ async function listen(ctx,api) {
       if (u.update_id<db.offset(cfg.bot)) continue;
       try {
         const reply=await handle(ctx,u);
-        if (reply) await ctx.send(reply);
+        if (reply) await ctx.send(reply,u.message.message_thread_id || (u.message.text.trim()==='/schedules'?'reports':'tasks'));
       } catch(e) {
         console.error(safe(e));
-        if (!safe(e).startsWith('Delivery unknown')) await ctx.send(safe(e)).catch(()=>{});
+        if (!safe(e).startsWith('Delivery unknown')) await ctx.send(safe(e),'alerts').catch(()=>{});
       }
       db.advance(cfg.bot,u.update_id+1);
     }
@@ -159,7 +269,7 @@ async function setup(binary,account) {
         jobs:{example:'Visit https://example.com and tell me only the page heading. Do not change anything.'}};
       const db=ledger(join(root,'state.db'));
       db.advance(bot.id,offset); db.close();
-      writeFileSync(keyFile,token,{flag:'wx',mode:0o600});
+      writeFileSync(keyFile,keyData(token,true),{flag:'wx',mode:0o600});
       writeFileSync(settings,JSON.stringify(cfg,null,2)+'\n',{flag:'wx',mode:0o600});
       console.log('Paired. Run: node bridge.mjs bot'); return;
     }
@@ -168,16 +278,90 @@ async function setup(binary,account) {
 }
 
 const quote = str => "'"+str.replaceAll("'", "'\\''")+"'";
+const psQuote=value=>"'"+value.replaceAll("'","''")+"'";
+export function windowsPlan(owner,name,time,zone,provider,node=process.execPath,file=script,work=join(root,'work')) {
+  dateKey(name,zone);
+  check(/^([01]\d|2[0-3]):[0-5]\d$/.test(time),'Expected HH:MM.');
+  const [h,m]=time.split(':').map(Number);
+  const cron=psQuote(`${m} ${h} * * *`);
+  const label='aside-bridge-'+name;
+  const argv=[node,file,'daily',name,zone];
+  if(owner==='hermes') {
+    const wrapper=`import subprocess, sys\nsys.exit(subprocess.call(${JSON.stringify(argv)}))\n`;
+    return [
+      '# PowerShell. Verify hermes cron list first. A Python wrapper runs under Hermes.',
+      '& {', "$ErrorActionPreference='Stop'",
+      "$base=if ($env:HERMES_HOME) { $env:HERMES_HOME } else { Join-Path $HOME '.hermes' }",
+      "$dir=Join-Path $base 'scripts'", '[void][IO.Directory]::CreateDirectory($dir)',
+      `$target=Join-Path $dir '${label}.py'`,
+      `$bytes=[Text.Encoding]::UTF8.GetBytes(${psQuote(wrapper)})`,
+      '$stream=[IO.File]::Open($target,[IO.FileMode]::CreateNew)',
+      'try { $stream.Write($bytes,0,$bytes.Length) } finally { $stream.Dispose() }',
+      `hermes cron create ${cron} --timezone ${psQuote(zone)} --name ${label} --no-agent --script ${label}.py --deliver local`,
+      'hermes cron list','}'
+    ].join('\n');
+  }
+  check(owner==='paseo' && /^[a-zA-Z0-9][\w./:-]*$/.test(provider||''),'Supply your Paseo provider.');
+  const prompt='Run only the following PowerShell command once, no retries or messages: & '+argv.map(psQuote).join(' ');
+  return `# PowerShell. Review paseo schedule ls --all first.\npaseo schedule create --name ${label} --cron ${cron} --timezone ${psQuote(zone)} --provider ${psQuote(provider)} --cwd ${psQuote(work)} ${psQuote(prompt)}\npaseo schedule ls --all`;
+}
+function installed(tool) { return !!findTool(tool); }
+export function schedulers() {
+  const hermes=installed('hermes'), paseo=installed('paseo');
+  const mac=process.platform==='darwin' && existsSync('/bin/launchctl');
+  const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return [
+    `Optional tools on PATH (not a service check): Hermes ${hermes?'found':'not found'}, Paseo ${paseo?'found':'not found'}.`,
+    'Daily options after pairing (schedule add registers immediately): choose only ONE. Keep existing schedules in place.',
+    hermes && `Hermes: node bridge.mjs plan hermes example 09:00 ${zone}`,
+    paseo && `Paseo: node bridge.mjs plan paseo example 09:00 ${zone} codex (replace codex with your provider)`,
+    mac && `Built into macOS (${zone}, no extra install): node bridge.mjs plan mac example 09:00`,
+    'Built-in (while bot runs): node bridge.mjs schedule add example 09:00 local'
+  ].filter(Boolean).join('\n');
+}
+function macPlan(name,h,m) {
+  check(process.platform==='darwin' && existsSync('/bin/launchctl'),'mac requires macOS launchd.');
+  const label=`local.aside-bridge.${name}`;
+  const xml = value=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  const argv=[process.execPath,script,'daily',name,'local'].map(v=>`<string>${xml(v)}</string>`).join('\n');
+  const plist=`<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>${label}</string>
+<key>ProgramArguments</key><array>
+${argv}
+</array>
+<key>StartCalendarInterval</key><dict>
+<key>Hour</key><integer>${h}</integer>
+<key>Minute</key><integer>${m}</integer>
+</dict></dict></plist>`;
+  return [
+    '# macOS local clock. Check for duplicate schedules in other tools first.',
+    '(', 'set -euC', 'umask 077', 'domain="gui/$(id -u)"',
+    `file="$HOME/Library/LaunchAgents/${label}.plist"`,
+    `if [ -e "$file" ] || /bin/launchctl print "$domain/${label}" >/dev/null 2>&1; then echo 'Already present; inspect before changing.'; exit 1; fi`,
+    'mkdir -p "$HOME/Library/LaunchAgents"',
+    `printf '%s\\n' ${quote(plist)} > "$file"`,
+    '/usr/bin/plutil -lint "$file"',
+    '/bin/launchctl bootstrap "$domain" "$file"',
+    `/bin/launchctl print "$domain/${label}"`, ')'
+  ].join('\n');
+}
+
 export function dateKey(name,zone,now=new Date()) {
+  if(zone==='local') zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
   check(taskName.test(name) && typeof zone==='string' && /^[A-Za-z0-9_+/-]+$/.test(zone),'Check task and IANA timezone.');
   try { return name+'-'+new Intl.DateTimeFormat('sv-SE',{timeZone:zone}).format(now); }
   catch { throw new Notice('Invalid IANA timezone.'); }
 }
 export function plan(owner,name,time,zone,provider) {
-  dateKey(name,zone);
+  if(owner==='mac') check(zone===undefined && provider===undefined,'mac uses your Mac clock. Omit the timezone or use Hermes or Paseo.');
+  else check(zone!=='local','Supply an IANA timezone.');
+  dateKey(name,owner==='mac'?'local':zone);
   check(/^([01]\d|2[0-3]):[0-5]\d$/.test(time),'Expected HH:MM (24h).');
   const [h,m]=time.split(':').map(Number);
+  if(owner==='mac') return macPlan(name,h,m);
   const cron=quote(`${m} ${h} * * *`);
+  if(windows) return windowsPlan(owner,name,time,zone,provider);
   const cmd=[process.execPath,script,'daily',name,zone].map(quote).join(' ');
   const label=`aside-bridge-${name}`;
   if(owner==='hermes') {
@@ -196,29 +380,52 @@ export function plan(owner,name,time,zone,provider) {
 }
 
 async function main([action,...args]) {
-  process.umask(0o077);
+  if(!windows) process.umask(0o077);
   if (!action || action==='help') {
-    console.log('bash setup.sh | node bridge.mjs bot | doctor | run TASK | daily TASK ZONE | plan hermes|paseo TASK HH:MM ZONE [PROVIDER] | status | resolve ID inspected'); return;
+    console.log('node install.mjs --check | node install.mjs | node bridge.mjs topics setup | topics list | topics test | schedule add TASK HH:MM [ZONE] | schedule list | schedule remove TASK | schedulers | bot | plan mac TASK HH:MM | doctor | run TASK | daily TASK ZONE | plan hermes|paseo TASK HH:MM ZONE [PROVIDER] | status | resolve ID inspected'); return;
   }
+  if(action==='schedulers') { console.log(schedulers()); return; }
   mkdirSync(root,{recursive:true,mode:0o700});
-  check(!(statSync(root).mode & 0o077),'Restrict ~/.aside-bridge to mode 700.');
+  check(privatePath(root),'Restrict ~/.aside-bridge to mode 700.');
   mkdirSync(join(root,'work'),{recursive:true});
   if(action==='setup') return setup(...args);
-  check(existsSync(settings) && !(statSync(settings).mode & 0o077),'Run bash setup.sh or restrict config.json to mode 600.');
+  check(existsSync(settings) && privatePath(settings),'Run node install.mjs or restrict config.json to mode 600.');
   const cfg=JSON.parse(readFileSync(settings,'utf8'));
   check(Number.isSafeInteger(cfg.owner) && cfg.owner>0 && Number.isSafeInteger(cfg.bot) && cfg.bot>0 &&
     isAbsolute(cfg.aside) && cfg.account && cfg.jobs,'Invalid configuration.');
-  if(action==='plan') { job(cfg,args[1]); console.log(plan(...args)); return; }
-  check(existsSync(keyFile) && !(statSync(keyFile).mode & 0o077),'Missing bot.key or permissions too broad. Use mode 600.');
-  const token=readFileSync(keyFile,'utf8').trim();
+  if(action==='schedule' || action==='plan') {
+    const db=ledger(join(root,'state.db'));
+    try {
+      const [op,name,time,zone='local']=args;
+      if(action==='schedule') {
+        if(op==='add' && [3,4].includes(args.length)) { job(cfg,name); db.add(name,time,zone); }
+        else if(op==='remove' && args.length===2) db.remove(name);
+        else check(op==='list' && args.length===1,'Use schedule list | add TASK HH:MM [ZONE] | remove TASK');
+        console.log(scheduleList(db)); return;
+      }
+      check(!db.schedules().some(row=>row.name===name),'This task already has a built-in schedule.');
+    } finally { db.close(); }
+  }
+  if(action==='plan') {
+    job(cfg,args[1]);
+    if(['hermes','paseo'].includes(args[0])) check(installed(args[0]),args[0]+' not found on PATH. Run node bridge.mjs schedulers to see alternatives.');
+    console.log(plan(...args)); return;
+  }
+  check(existsSync(keyFile) && privatePath(keyFile),'Missing bot.key or permissions too broad. Use mode 600.');
+  const token=keyData(readFileSync(keyFile,'utf8').trim(),false);
   check(token.split(':')[0]===String(cfg.bot),'Unexpected bot ID.');
   const api=telegram(token);
-  const send=text=>api('sendMessage',{chat_id:cfg.owner,text,protect_content:true,link_preview_options:{is_disabled:true}});
   const db=ledger(join(root,'state.db'));
+  const send=sender(api,cfg,db);
   const ctx={cfg,db,send,execute:aside};
   try {
-    if(action==='status') console.log(db.latest() || 'No runs yet.');
+    if(action==='topics') {
+      check(args.length>0,'Use topics list | setup | test | bind ROLE THREAD_ID');
+      console.log(await connectTopics(api,cfg,db,...args));
+    }
+    else if(action==='status') console.log(db.latest() || 'No runs yet.');
     else if(action==='doctor') {
+      console.log(schedulers());
       execFileSync(cfg.aside,['--version'],{stdio:'ignore',timeout:8000});
       check((await api('getMe')).id===cfg.bot && !(await api('getWebhookInfo')).url,'Check bot identity and webhook.');
       console.log('CLI installed; Telegram reachable. Browser authentication and delivery not tested.');
@@ -230,13 +437,13 @@ async function main([action,...args]) {
       const prompt=job(cfg,args[0]);
       const id=action==='daily' ? dateKey(...args.slice(0,2)) : `manual-${randomBytes(8).toString('hex')}`;
       try {
-        const result=await run(ctx,id,prompt);
+        const result=await run(ctx,id,prompt,action==='daily'?'reports':'tasks');
         if(result) console.log(result);
       } catch(e) {
-        if (!safe(e).startsWith('Delivery unknown')) await send(safe(e)).catch(()=>{});
+        if (!safe(e).startsWith('Delivery unknown')) await send(safe(e),'alerts').catch(()=>{});
         throw e;
       }
     } else throw new Notice('Unknown command. Run node bridge.mjs help.');
   } finally { db.close(); }
 }
-if(process.argv[1]===script) main(process.argv.slice(2)).catch(err=>{console.error(safe(err));process.exitCode=1;});
+if(process.argv[1] && (windows ? process.argv[1].toLowerCase()===script.toLowerCase() : process.argv[1]===script)) main(process.argv.slice(2)).catch(err=>{console.error(safe(err));process.exitCode=1;});

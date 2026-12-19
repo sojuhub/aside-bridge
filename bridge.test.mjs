@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync,readFileSync,writeFileSync,rmSync,statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { handle, ledger, run, dateKey, plan, telegram } from './bridge.mjs';
+import { candidates, childEnv } from './platform.mjs';
+import { sender, connectTopics, tick, windowsPlan, scheduleList, handle, ledger, run, dateKey, plan, telegram } from './bridge.mjs';
 
 function fixture(t,path=':memory:') {
   const db=ledger(path); t.after(()=>db.close());
@@ -59,7 +60,7 @@ test('calendar-day keys respect time zones and repeated DST hour',()=>{
   assert.equal(key('2025-11-02T06:59:00Z'),'news-2025-11-01');
   assert.equal(key('2025-11-02T08:30:00Z'),key('2025-11-02T09:30:00Z'));
 });
-test('schedule previews are valid shell and reject invalid inputs',()=>{
+test('schedule previews are valid shell and reject invalid inputs',{skip:process.platform!=='darwin'},()=>{
   for(const name of ['hermes','paseo']) {
     const cmd=plan(name,'news','09:05','Asia/Seoul','codex');
     execFileSync('/bin/bash',['-n'],{input:cmd});
@@ -74,7 +75,7 @@ test('transport failures do not disclose the request URL',async()=>{
   const api=telegram('dummy',async url=>{throw Error(url);});
   await assert.rejects(api('getMe'),e=>!e.message.includes('dummy'));
 });
-test('offline CLI: pair, run via Hermes wrapper, suppress duplicate and deliver to paired owner',t=>{
+test('offline CLI: pair, run via Hermes wrapper, suppress duplicate and deliver to paired owner',{skip:process.platform!=='darwin'},t=>{
   const dir=temp(t),shim=join(dir,'telegram.mjs'),bin=join(dir,'aside');
   writeFileSync(shim,`import {appendFileSync} from 'node:fs';
     let nonce; const log=console.log;
@@ -94,8 +95,119 @@ test('offline CLI: pair, run via Hermes wrapper, suppress duplicate and deliver 
   assert.equal(statSync(join(dir,'.aside-bridge/bot.key')).mode&0o777,0o600);
   assert.doesNotMatch(readFileSync(join(dir,'.aside-bridge/config.json'),'utf8'),/123:test/);
   execFileSync('/bin/bash',[],{env,input:cli('plan','hermes','example','09:00','UTC')});
+  assert.match(cli('schedule','add','example','09:00','UTC'),/example 09:00 UTC/);
+  assert.match(cli('schedule','list'),/example 09:00 UTC/);
+  assert.throws(()=>cli('plan','hermes','example','09:00','UTC'),e=>/already has/.test(e.stderr));
+  assert.match(cli('schedule','remove','example'),/No built-in/);
   assert.match(cli('daily','example','UTC'),/Already completed/);
   const args=readFileSync(join(dir,'args'),'utf8');assert.match(args,/--host\nlocal/);assert.match(args,/--permission\nguard/);
   assert.equal(args.match(/^exec$/gm).length,1);
   assert.equal(JSON.parse(readFileSync(join(dir,'delivery'),'utf8')).chat_id,42);
+});
+
+test('preflight: neither, either or both schedulers, no pairing or writes',{skip:process.platform!=='darwin'},t=>{
+  const dir=temp(t);
+  for (const names of [[],['hermes'],['paseo'],['hermes','paseo']]) {
+    const bin=temp(t);
+    for(const tool of ['aside',...names]) writeFileSync(join(bin,tool),'#!/bin/sh\nexit '+(tool==='aside'?0:99)+'\n',{mode:0o700});
+    const env={HOME:dir,PATH:bin+':/usr/bin:/bin'};
+    execFileSync('/bin/ln',['-s',process.execPath,join(bin,'node')]);
+    const out=execFileSync('/bin/bash',['setup.sh','--check'],{env,encoding:'utf8'});
+    for(const tool of ['hermes','paseo']) assert.equal(out.includes('plan '+tool+' '),names.includes(tool));
+    if(process.platform==='darwin') assert.match(out,/plan mac example 09:00/);
+    assert.throws(()=>statSync(join(dir,'.aside-bridge')), {code:'ENOENT'});
+  }
+});
+test('preflight reports both missing requirements without asking for a token',{skip:process.platform!=='darwin'},t=>{
+  const env={HOME:temp(t),PATH:'/usr/bin:/bin'};
+  assert.throws(()=>execFileSync('/bin/bash',['setup.sh','--check'],{env}),e=>
+    e.status===1 && /Required: install Node/.test(e.stdout) && /Required: install the CLI/.test(e.stdout));
+});
+test('Mac preview: real plist syntax, simulated registration and duplicate refusal',{skip:process.platform!=='darwin'},t=>{
+  const dir=temp(t),env={HOME:dir,PATH:'/usr/bin:/bin'};
+  const cmd=plan('mac','news','07:05');
+  assert.throws(()=>plan('mac','news','07:05','UTC'));
+  execFileSync('/bin/bash',['-n'],{input:cmd});
+  const stub=join(dir,'stub');
+  writeFileSync(stub,'#!/bin/sh\ncase "$1" in bootstrap) touch "$HOME/loaded";; print) test -e "$HOME/loaded";; *) exit 3;; esac\n',{mode:0o700});
+  const input=cmd.replaceAll('/bin/launchctl','"$HOME/stub"');
+  assert.ok(!input.includes('launchctl'));
+  execFileSync('/bin/bash',[],{env,input});
+  const plist=join(dir,'Library/LaunchAgents/local.aside-bridge.news.plist');
+  const data=JSON.parse(execFileSync('/usr/bin/plutil',['-convert','json','-o','-',plist],{encoding:'utf8'}));
+  assert.deepEqual(data.StartCalendarInterval,{Hour:7,Minute:5});
+  assert.deepEqual(data.ProgramArguments.slice(2),['daily','news','local']);
+  assert.throws(()=>execFileSync('/bin/bash',[],{env,input}),e=>/Already present/.test(e.stdout));
+});
+
+test('built-in schedules work without Hermes or Paseo; restart never repeats the day',async t=>{
+  const path=join(temp(t),'clock.db'),c=fixture(t,path);
+  c.db.add('example','09:00','Asia/Seoul',0);
+  c.db.add('example','09:00','Asia/Seoul',0);
+  assert.equal(scheduleList(c.db),'example 09:00 Asia/Seoul');
+  assert.throws(()=>c.db.add('example','09:01','Asia/Seoul'),/already/);
+  await tick(c,new Date('2026-01-01T23:59:58Z')); assert.equal(c.calls.length,0);
+  await tick(c,new Date('2026-01-02T00:00:10Z')); assert.equal(c.calls.length,1);
+  const other=fixture(t,path);
+  await tick(other,new Date('2026-01-02T00:01:00Z')); assert.equal(other.calls.length,0);
+  await tick(other,new Date('2026-01-03T00:00:01Z')); assert.equal(other.calls.length,1);
+  c.db.remove('example'); await tick(other,new Date('2026-01-04T00:00:01Z')); assert.equal(other.calls.length,1);
+});
+test('no backfill before creation or after a long sleep; reject bad local inputs',async t=>{
+  const c=fixture(t);
+  c.db.add('example','12:00','UTC',Date.parse('2025-01-01T12:01Z'));
+  await tick(c,new Date('2025-01-01T12:02Z'));await tick(c,new Date('2025-01-02T12:10Z'));
+  assert.equal(c.calls.length,0);
+  assert.throws(()=>c.db.add('example','25:00','UTC'));assert.throws(()=>c.db.add('test','10:00','Nowhere/City'));
+});
+test('built-in respects unresolved runs and same-day external receipts',async t=>{
+  const c=fixture(t);c.db.add('example','12:00','UTC',0);
+  c.db.claim('pending');await tick(c,new Date('2025-01-01T12:00Z'));assert.equal(c.calls.length,0);
+  c.db.finish('pending','reviewed');await run(c,'example-2025-01-01','external');
+  await tick(c,new Date('2025-01-01T12:01Z'));assert.deepEqual(c.calls,['external']);
+});
+test('Windows paths, provider validation, environment filtering and executable selection',()=>{
+  assert.deepEqual(candidates('aside',true),['aside.exe']);
+  const env=childEnv('C:\\Users\\user',{USERPROFILE:'profile',APPDATA:'app',SystemRoot:'win',BOT_TOKEN:'not-passed'});
+  assert.equal(env.APPDATA,'app');assert.equal(env.USERPROFILE,'profile');assert.ok(!('BOT_TOKEN' in env));
+  const values=['news','09:05','UTC','codex','C:\\Program Files\\node.exe',"C:\\O'Brien\\bridge.mjs",'C:\\Example'];
+  assert.match(windowsPlan('hermes',...values),/FileMode\]::CreateNew/);
+  assert.match(windowsPlan('hermes',...values),/--script aside-bridge-news.py/);
+  assert.match(windowsPlan('paseo',...values),/O''''Brien/);
+  assert.throws(()=>windowsPlan('paseo','news','09:05','UTC','$(id)'));
+});
+
+test('private topic setup verifies three receipts, resumes without duplicate creation and routes messages',async t=>{
+  const c=fixture(t),out=[]; let enabled=false,created=0;
+  const api=async(method,body)=>{
+    if(method==='getMe') return {id:123,has_topics_enabled:enabled};
+    if(method==='getWebhookInfo') return {url:''};
+    if(method==='setMySettings') { enabled=body.has_topics_enabled; return true; }
+    if(method==='createForumTopic') {assert.equal(body.chat_id,42);return {message_thread_id:++created+10};}
+    assert.equal(method,'sendMessage');out.push(body.message_thread_id);
+    return {message_id:out.length,chat:{id:42},message_thread_id:body.message_thread_id};
+  };
+  const status=await connectTopics(api,c.cfg,c.db);
+  assert.match(status,/alerts: 13 verified/);
+  await connectTopics(api,c.cfg,c.db);assert.equal(created,3);assert.deepEqual(out,[11,12,13]);
+  c.send=sender(api,c.cfg,c.db);
+  await handle(c,update('/run example',{message_thread_id:12}));
+  await handle(c,{...update('/run example'),update_id:12});
+  await handle(c,{...update('/run example',{message_thread_id:88}),update_id:13});
+  c.db.add('example','10:00','UTC',0);await tick(c,new Date('2026-05-01T10:00Z'));
+  await c.send('problem','alerts');assert.deepEqual(out.slice(3),[12,11,12,13]);assert.equal(c.calls.length,3);
+});
+test('uncertain topic creation blocks duplicate and wrong-topic receipt fails closed',async t=>{
+  const c=fixture(t);let creates=0;
+  const api=async method=>{
+    if(method==='getMe')return {id:123,has_topics_enabled:true};
+    if(method==='getWebhookInfo')return {};
+    if(method==='createForumTopic'){creates++;throw Error('lost');}
+    return {message_id:1,chat:{id:42},message_thread_id:77};
+  };
+  await assert.rejects(connectTopics(api,c.cfg,c.db),/uncertain/);
+  await assert.rejects(connectTopics(api,c.cfg,c.db),/Missing tasks/);assert.equal(creates,1);
+  await assert.rejects(connectTopics(api,c.cfg,c.db,'bind','tasks','66'),/did not match/);
+  await assert.rejects(sender(api,c.cfg,c.db)('message','tasks'),/not verified/);
+  assert.match(await connectTopics(api,c.cfg,c.db,'bind','tasks','77'),/77 verified/);
 });

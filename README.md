@@ -1,47 +1,51 @@
 # Aside Bridge
 
-**Start a local Aside task from Telegram. Let Hermes or Paseo run it every morning.**
+Run a local Aside task from a private Telegram bot on **Windows or Mac**. Separate conversations, scheduled reports and problems into three topics. No extra scheduler required.
 
-[한국어 설치 가이드](README.ko.md) · [Scheduling skill](SKILL.md) · [MIT](LICENSE)
+[한국어 안내](README.ko.md) · [Installation skill](SKILL.md) · [MIT](LICENSE)
 
-Send `/run example` in a private chat. Your desktop opens Example Domain through the local Aside CLI and sends back a completion notice. If you enable answer sharing, you get the heading right in the chat.
+## Paste this into Aside
+
+> https://github.com/sojuhub/aside-bridge — Install this for me. Use the repository's SKILL.md, check my computer, and guide me through a new private Telegram bot, topic setup and a test.
+
+This is an instruction for an agent with local tools, not a magic install link. If the agent cannot access the desktop, use the wizard below. The bot belongs to you, not a central server. **Never paste a token or pairing link into an AI chat.**
+
+| Private topic | What arrives there |
+| --- | --- |
+| Direct tasks | `/run example` and optional `/ask` replies. A request inside a connected topic gets its reply there. |
+| Scheduled reports | Daily results from the built-in clock, Hermes, Paseo or launchd. |
+| Action needed | Execution errors when Telegram is reachable. Check local status for network or delivery failures. |
+
+No npm packages, incoming ports or shared manager bot. This is an independent integration with the [local CLI](https://aside.com/developers). It does not unlock Pro, change entitlements or remove [usage limits](https://aside.com/pricing). [Terms](https://aside.com/policy/terms) and model costs apply.
+
+## Manual setup
+
+1. Use a [supported desktop](https://docs.aside.com/help/get-started): macOS 15+, Windows 10 22H2+ or Windows 11. Do not run on a Linux server or in WSL. Install [Node.js 24 LTS](https://nodejs.org/en/download) if needed (22.13+ with SQLite also works). In Aside, install the CLI via **Settings → Developers**. Reopen Terminal or PowerShell. Check `aside account list` locally.
+2. Choose **Code → Download ZIP**, extract to a stable folder and open a terminal there. Alternatively `git clone https://github.com/sojuhub/aside-bridge.git` then `cd aside-bridge`. Review the source. Run:
 
 ```text
-Telegram DM  ── /run example ───┐
-                                ├─ bridge.mjs → local Aside CLI → private Telegram reply
-Hermes OR Paseo ── daily job ───┘
-```
-
-No public server, incoming ports or npm dependencies. The listener uses Telegram long polling. Schedules live in your existing scheduler, not in Aside Routines. This is an independent integration, not an official Aside product, Pro subscription, or way to unlock restricted features. Your [CLI permissions](https://aside.com/developers), [plan limits](https://aside.com/pricing), [terms](https://aside.com/policy/terms) and model costs still apply.
-
-## Quick start on macOS
-
-You need Node.js 24+, Bash, a running Aside desktop with an authorized local CLI, and a **new dedicated Telegram bot**. Do not reuse a bot connected to another poller, webhook or channel. Only scheduling requires Hermes or Paseo.
-
-1. In Aside, install the CLI under **Settings → Developers**. Run `aside account list` locally and identify the correct account/profile. Verify `aside --version` works. Keep this computer awake and online.
-2. In Telegram open [@BotFather](https://t.me/BotFather), send `/newbot` and follow the prompts. Keep the token private.
-3. Review the code, then run the following in your own terminal. Keep this checkout at a stable path.
-
-```bash
-git clone https://github.com/sojuhub/aside-bridge.git
-cd aside-bridge
+node install.mjs --check
 node --test bridge.test.mjs
-bash setup.sh
+node install.mjs
 ```
 
-4. Enter your local account (for example `u0`) and paste the token at the **hidden terminal prompt**. Open the private link printed by setup and press **Start** within three minutes. Whoever opens it first can pair. Never share the link. If interrupted before pairing, rerun setup.
-5. Run:
+Windows: double-click `setup.cmd` to launch the wizard instead. Mac: `bash setup.sh`. The check does not pair a bot or install anything. If already paired, the wizard reuses the configuration.
 
-```bash
-node bridge.mjs doctor
-node bridge.mjs bot
-```
+3. Follow the wizard to [@BotFather](https://t.me/BotFather). Send `/newbot`, choose the name and available username. Use a **new dedicated bot**, never a bot used by other pollers, webhooks or Channels. Enter the token only at the local hidden prompt. Open the private link and press **Start** within three minutes. Whoever opens it first can pair. Keep it private.
+4. Accept private topic setup. The wizard enables topics, creates three threads, sends a test notice in each and checks the chat and thread returned by Telegram. No group is needed. If Telegram requires it, enable private topics for this bot in BotFather and run `node bridge.mjs topics setup` again. To opt out on a fresh install, choose **n** for a flat DM.
+5. Optionally run the public example (model credits may apply). Start the listener. Send `/jobs` in the private chat. If you skipped the test, send `/run example`. Confirm the Example Domain heading in Aside and a completion notice in Telegram. `node bridge.mjs doctor` checks CLI availability and Telegram connectivity, **not** browser login.
 
-`doctor` checks the CLI binary and Telegram connection, not browser access. Send `/jobs`, then `/run example` to your bot. Confirm the task in Aside and the reply in Telegram. Leave the terminal running for incoming DMs. Ctrl+C stops listening, **not** registered schedules. The scheduled command can send notifications without the listener.
+Restart with `node bridge.mjs bot`. Keep exactly one listener running. Ctrl+C stops DMs and built-in schedules, not external schedules. The machine needs to stay awake, online and signed in with Aside open. No automatic startup service is installed.
+
+## Topic checks and recovery
+
+- `node bridge.mjs topics list` shows locally recorded IDs and receipt status. `node bridge.mjs topics test` sends a fresh notice to each connected thread. `node bridge.mjs topics setup` resumes setup without recreating verified threads.
+- If creation timed out, check the private bot chat before doing anything else. Find the existing topic or create the missing one manually after confirming it is absent. A Telegram link `https://t.me/BOT_NAME/123` identifies thread `123`. Run `node bridge.mjs topics bind tasks 123` using the actual ID and role (`tasks`, `reports` or `alerts`). It sends a test and checks the receipt. Resume `topics setup`. Never paste the private pairing URL into a command. Partially configured routes do not fall back to another chat.
+- This is message routing, not shared agent context. Each request starts a new Aside session. Only the paired owner in the private chat can submit commands.
 
 ## Customize
 
-Edit `~/.aside-bridge/config.json` locally. Keep the generated IDs, account and executable path. Replace only the fields below, then restart the listener. Each scheduled invocation reads the latest config.
+Edit `~/.aside-bridge/config.json` locally. Keep the generated IDs, account and executable path. Replace only the fields below, then restart the listener. The listener reloads task definitions on restart.
 
 ```json
 {
@@ -56,6 +60,7 @@ Edit `~/.aside-bridge/config.json` locally. Keep the generated IDs, account and 
 
 | Private command | Result |
 | --- | --- |
+| `/schedules` | Built-in schedule list only |
 | `/jobs` | Named tasks, not their prompts |
 | `/run news` | Run your saved task once |
 | `/status` | Latest local bridge record, not a live browser view |
@@ -65,7 +70,39 @@ Treat `allowAsk` as granting your Telegram account access to a signed-in agent. 
 
 ## Run daily at 09:00
 
-Choose **one** scheduler on the same computer and OS account. First inspect existing schedules, including paused ones. These commands **print a plan**, not a registration. Review it, run the printed commands once in Bash, then verify the new ID, time zone and next run. Use a stable absolute checkout and Node path, and test from the scheduler's actual desktop environment.
+Check existing and paused jobs first. Use one scheduler per task. If Hermes or Paseo is already active, you can reuse it. If not, **there is nothing else to install**. Detection checks commands, not service health.
+
+### Built in: Windows and macOS
+
+In a second terminal in this folder, with the listener running:
+
+```text
+node bridge.mjs schedule add example 09:00 local
+node bridge.mjs schedule list
+```
+
+This registers a real daily job. Use an IANA zone such as Asia/Seoul instead of local for a fixed clock. Remove it with `node bridge.mjs schedule remove example`. One time per task. Changes take effect on the next polling cycle. Missed runs are not backfilled after ten minutes or into another day. A busy listener can delay or miss a trigger. Do not add the same job externally.
+
+### Optional external schedulers
+
+The `plan` commands below only **print** commands. Review and run one printed block in Bash on Mac or PowerShell on Windows. Verify the ID, next run and result separately. Keep stable file paths. Only local schedulers sharing this user's desktop and home directory are supported.
+
+### macOS only: launchd
+
+Run `node bridge.mjs schedulers` for available options. On a Mac, preview the built-in launchd option:
+
+```bash
+node bridge.mjs plan mac example 09:00
+```
+
+The printed block is a **preview**. If you choose it, review and execute the entire block in Bash. This creates one user LaunchAgent, not a system service. No sudo. It uses the Mac's current clock, including timezone changes. For a fixed timezone use Hermes or Paseo. Stay logged in, keep Aside open, and verify the first delivery. Sleep may delay a run. The agent does not start the chat listener. Check registration with `launchctl print "gui/$(id -u)/local.aside-bridge.example"`. If bootstrap fails, check your login session and the generated plist before retrying. Do not register a second schedule.
+
+To remove **only this example**, first verify the label and path, then run:
+
+```bash
+file="$HOME/Library/LaunchAgents/local.aside-bridge.example.plist"
+launchctl bootout "gui/$(id -u)" "$file" && rm -i "$file"
+```
 
 ### Hermes: script only
 
@@ -74,7 +111,7 @@ hermes cron list
 node bridge.mjs plan hermes example 09:00 Asia/Seoul
 ```
 
-The plan writes a non-overwriting shell wrapper in the selected Hermes scripts directory and uses `hermes cron create --no-agent --deliver local`. The bridge handles Telegram delivery. Use a current [Hermes](https://hermes-agent.nousresearch.com/docs/guides/cron-script-only) with `--timezone`, a running scheduler and enough script timeout for a five-minute CLI wait. The scheduler does not need an extra LLM; Aside may still use credits. If creation failed after the wrapper was written, inspect the list and file before retrying.
+The plan writes a non-overwriting wrapper (Bash on Mac, Python on Windows) in the selected Hermes scripts directory and uses `hermes cron create --no-agent --deliver local`. The bridge handles Telegram delivery. Use a current [Hermes](https://hermes-agent.nousresearch.com/docs/guides/cron-script-only) with `--timezone`, a running scheduler and enough script timeout for a five-minute CLI wait. The scheduler does not need an extra LLM; Aside may still use credits. If creation failed after the wrapper was written, inspect the list and file before retrying.
 
 ### Paseo: new agent
 
@@ -94,9 +131,9 @@ Point your local agent at [SKILL.md](SKILL.md) in this checkout, or add the chec
 - Only direct messages from the paired numeric user and chat IDs are accepted. Forwarded, inline-bot and older-than-ten-minute requests do not launch work. One active CLI dispatch at a time. Busy tasks are not queued.
 - SQLite records update IDs and one daily key per task per local calendar day. Repeating a manual command is a **new** request. The daily key uses the actual start date, not a missed trigger's date. Do not use this helper for multiple runs per day or backfills. No exactly-once guarantee for external actions.
 - A timeout, crash or CLI error can leave `started` and block new work. Run `node bridge.mjs status`, inspect the original session in Aside and confirm it is no longer running. Only then use `node bridge.mjs resolve RUN_ID inspected`. This closes the record without replay. `delivery-unknown` means check Telegram and Aside, not rerun. `done` means CLI exit 0 and Telegram accepted a message, not that an external action succeeded.
-- State is under `~/.aside-bridge` (700). `bot.key` is a plaintext token file (600), separate from settings. Local processes with your privileges can read it. Protect backups. If compromised, stop the bot and schedules and revoke the token via BotFather.
+- State is under `~/.aside-bridge` (Windows: `%USERPROFILE%\.aside-bridge`). Mac uses a private directory (700) and plaintext `bot.key` (600); Windows uses current-user DPAPI via Windows PowerShell. Local processes with your privileges can read it. Protect backups. If compromised, stop the bot and schedules and revoke the token via BotFather.
 - To uninstall, remove the specific job in its scheduler, stop the listener, revoke the dedicated token, and remove the generated Hermes wrapper if used. After checking pending work, remove the local state directory and checkout. Never delete state to fix an uncertain run.
 
 ## Verification scope
 
-`node --test bridge.test.mjs` uses a temporary home, fake CLI, mock Telegram and simulated Hermes launcher. No live bot or account is needed. The Paseo plan is syntax-tested, not executed. Real credentials, authorization prompts, model access and scheduled delivery must be checked on your machine. Native Windows, cross-host dispatch and automatic background installation are not included.
+`node --test bridge.test.mjs` uses a temporary home, fake CLI, mock Telegram and simulated Hermes launcher. No live bot or account is needed. The Paseo plan is syntax-tested. On Mac, the LaunchAgent plist is validated with plutil and registration is simulated. Real credentials, authorization prompts, model access and scheduled delivery must be checked on your machine. Windows paths and command generation are covered by offline tests; native Windows and live bot delivery are not certified.
