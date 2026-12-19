@@ -1,0 +1,7 @@
+.env*
+*.key
+config.json
+*.db*
+*.log
+.DS_Store
+node_modules/
