@@ -9,6 +9,9 @@ import { windows, findTool, childEnv, keyData } from './platform.mjs';
 import { mkdirSync, readFileSync, writeFileSync, statSync, existsSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import {sessionStore,startTurn,syncLinks,linkLocal} from './continuity.mjs';
+import {transcribe,downloadVoice} from './voice.mjs';
+
 const root = join(homedir(), '.aside-bridge');
 const settings = join(root, 'config.json');
 const keyFile = join(root, 'bot.key');
@@ -30,6 +33,7 @@ export function ledger(path) {
     CREATE TABLE IF NOT EXISTS schedules (name TEXT PRIMARY KEY, time TEXT NOT NULL, zone TEXT NOT NULL, created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS offsets (bot INTEGER PRIMARY KEY, next INTEGER);`);
   return {
+    ...sessionStore(db),
     topics: cfg => db.prepare('SELECT role,thread,verified FROM topics WHERE bot=? AND owner=?').all(cfg.bot,cfg.owner),
     reserve: (cfg,role) => db.prepare('INSERT OR IGNORE INTO topics(bot,owner,role) VALUES (?,?,?)').run(cfg.bot,cfg.owner,role).changes,
     bind: (cfg,role,id,ok) => db.prepare('INSERT INTO topics VALUES (?,?,?,?,?) ON CONFLICT(bot,owner,role) DO UPDATE SET thread=excluded.thread,verified=excluded.verified').run(cfg.bot,cfg.owner,role,id,Number(ok)),
@@ -94,7 +98,7 @@ const topicNames={tasks:'Direct tasks',reports:'Scheduled reports',alerts:'Actio
 const topicHints={tasks:'Send /jobs or /run example here.',reports:'Scheduled results arrive here. /schedules lists built-in times.',alerts:'Check /status here before retrying any failed run.'};
 const validId=n=>Number.isSafeInteger(n) && n>0;
 export function sender(api,cfg,db) {
-  return async (text,route='tasks')=>{
+  return async (text,route='tasks',fold=false)=>{
     const rows=db.topics(cfg);
     let thread;
     if(rows.length) {
@@ -102,11 +106,13 @@ export function sender(api,cfg,db) {
       check(row?.verified && validId(row.thread),'Topic not verified. Inspect node bridge.mjs topics list.');
       thread=row.thread;
     }
-    return post(api,cfg,text,thread);
+    return post(api,cfg,text,thread,fold);
   };
 }
-async function post(api,cfg,text,thread) {
-  const msg=await api('sendMessage',{chat_id:cfg.owner,text,protect_content:true,
+async function post(api,cfg,text,thread,fold=false) {
+  const escape=value=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+  if(fold)text='<blockquote expandable>'+escape(text)+'</blockquote>';
+  const msg=await api('sendMessage',{chat_id:cfg.owner,text,protect_content:true,...(fold?{parse_mode:'HTML'}:{}),
     ...(thread ? {message_thread_id:thread}:{}),link_preview_options:{is_disabled:true}});
   check(validId(msg?.message_id) && (!thread || (msg.chat?.id===cfg.owner && msg.message_thread_id===thread)),
     'Delivery unknown. Check Telegram; topic receipt did not match.');
@@ -114,7 +120,7 @@ async function post(api,cfg,text,thread) {
 }
 export async function connectTopics(api,cfg,db,action='setup',role,number) {
   const read=()=>db.topics(cfg);
-  const summary=()=>Object.keys(topicNames).map(key=>{
+  const summary=()=>[...Object.keys(topicNames),...read().map(r=>r.role).filter(x=>x.startsWith('chat-'))].map(key=>{
     const row=read().find(r=>r.role===key);
     return `${key}: ${!row?'not configured':row.thread===null?'creation unknown':row.thread+' '+(row.verified?'verified':'unverified')}`;
   }).join('\n');
@@ -130,9 +136,10 @@ export async function connectTopics(api,cfg,db,action='setup',role,number) {
   check(bot.id===cfg.bot && bot.has_topics_enabled,'Enable private Topics for this bot in @BotFather, then run node bridge.mjs topics setup.');
   if(action==='bind') {
     const id=Number(number);
-    check(Object.hasOwn(topicNames,role) && validId(id) && /^\d+$/.test(number),'Use bind tasks|reports|alerts THREAD_ID');
+    check((Object.hasOwn(topicNames,role)||/^chat-[a-z0-9-]{1,38}$/.test(role)) && validId(id) && /^\d+$/.test(number),'Use bind tasks|reports|alerts THREAD_ID');
     check(!read().some(x=>x.role!==role && x.thread===id),'Topic already used.');
-    await post(api,cfg,topicHints[role],id);
+    check(!db.links(cfg).some(x=>x.thread===read().find(r=>r.role===role)?.thread),'Unlink the existing session first.');
+    await post(api,cfg,topicHints[role]||'Conversation ready.',id);
     db.bind(cfg,role,id,true); return summary();
   }
   for(const [key,title] of Object.entries(topicNames)) {
@@ -171,19 +178,72 @@ export async function run(ctx, id, prompt, route='tasks') {
   ctx.db.finish(id,'done');
 }
 
+export async function newTopic(ctx,role) {
+  const {cfg,db,api}=ctx;
+  check(cfg.continuity===true && /^chat-[a-z0-9-]{1,38}$/.test(role),'Enable conversations first.');
+  const old=db.topics(cfg).find(r=>r.role===role);
+  if(old?.verified)return old.thread;
+  check(db.reserve(cfg,role),'Creation uncertain. Inspect topics list and bind manually.');
+  const t=(await api('createForumTopic',{chat_id:cfg.owner,name:'💬 Aside'}))?.message_thread_id;
+  check(validId(t),'Missing topic ID. Inspect Telegram before retrying.');
+  db.bind(cfg,role,t,false);
+  await post(api,cfg,'Conversation ready. Send a message here. /unlink disconnects without deleting.',t);
+  db.bind(cfg,role,t,true);return t;
+}
+
 export async function handle(ctx, update, now=Date.now()) {
   const {cfg,db} = ctx;
   const m = update.message;
   if (!m || m.chat?.type !== 'private' || m.chat.id !== cfg.owner || m.from?.id !== cfg.owner ||
-      m.from.is_bot || m.forward_origin || m.via_bot || typeof m.text !== 'string') return;
+      m.from.is_bot || m.forward_origin || m.via_bot || (typeof m.text !== 'string' && !m.voice)) return;
   if (!Number.isSafeInteger(m.date) || Math.abs(now/1000-m.date)>600) return 'Expired. Send a new command.';
-  const text = m.text.trim();
+  const text = m.text?.trim()||'';
+  const thread=m.message_thread_id, id='dm-'+cfg.bot+'-'+update.update_id;
+  const topic=db.topics(cfg).find(r=>r.thread===thread && r.verified);
+  const chat=cfg.continuity===true && cfg.allowAsk===true && topic && (topic.role==='tasks'||topic.role.startsWith('chat-'));
   if (m.message_thread_id && db.topics(cfg).length && !db.topics(cfg).some(r=>r.thread===m.message_thread_id && r.verified)) return;
+  if(chat && text==='/help')return '/new · /session · /unlink · /status · /confirm · /cancel. Type to continue. Busy sessions do not accept additional commands.';
+  if(chat && text==='/cancel') {ctx.pending?.delete(thread);return 'Voice preview cleared. No running task stopped.';}
+  if(chat && text==='/new') {
+    await newTopic(ctx,'chat-'+update.update_id);return;
+  }
+  if(chat && text==='/unlink') {
+    ctx.pending?.delete(thread);
+    return db.detach(cfg,thread)?'Disconnected. History kept.':'No idle link to remove.';
+  }
+  if(chat && text==='/session') {
+    const link=db.links(cfg).find(r=>r.thread===thread);
+    return link?'Aside session '+link.sid+(link.run?' · running':' · linked'):'No linked session.';
+  }
+  if(m.voice) {
+    if(!chat || !cfg.voice?.engine)return 'Voice is off. Use a verified conversation with local speech enabled.';
+    if(db.has(id))return;
+    if(db.busy())return 'Busy. Voice not processed. Try again when the run is idle.';
+    ctx.pending??=new Map();ctx.pending.delete(thread);
+    let transcript;
+    try {transcript=(await (ctx.transcribe||transcribe)(ctx,m.voice)).trim();}
+    catch {return 'Local recognition failed. Nothing submitted. Send text instead.';}
+    if(!transcript || transcript.length>3000)return 'Empty or over 3,000 characters. Nothing submitted. Send a shorter note.';
+    if(/password|passcode|secret|api.key|token|\botp\b|비밀번호|인증번호/i.test(transcript))return 'Sensitive speech withheld. Nothing submitted.';
+    await ctx.send('🎙 '+transcript+'\n\n/confirm within 2 min, or type a correction instead.',thread,transcript.length>200);
+    ctx.pending.set(thread,{transcript,until:Date.now()+120000});return;
+  }
+  if(chat && text==='/confirm') {
+    const p=ctx.pending?.get(thread);ctx.pending?.delete(thread);
+    if(!p || p.until<Date.now())return 'No active preview. Send a new voice note.';
+    return startTurn(ctx,thread,p.transcript,id);
+  }
+  if(chat && (text.startsWith('/run ')))ctx.pending?.delete(thread);
   if (text==='/schedules') return scheduleList(db);
   if (text==='/jobs') return Object.keys(cfg.jobs).join(', ') || 'No tasks configured.';
   if (text==='/status') {
     const last=db.latest();
     return last ? `${last.id}: ${last.state}` : 'No runs yet.';
+  }
+  if(chat && (text.startsWith('/ask ') || (text && !text.startsWith('/')))) {
+    const prompt=text.startsWith('/ask ')?text.slice(5):text;
+    check(prompt.length<=3000,'Task too long.');ctx.pending?.delete(thread);
+    return startTurn(ctx,thread,prompt,id);
   }
   let prompt;
   if (text.startsWith('/run ')) prompt = job(cfg,text.slice(5));
@@ -198,8 +258,8 @@ function job(cfg,name) {
     typeof cfg.jobs[name]==='string' && cfg.jobs[name].trim(), 'Unknown task. Try /jobs.');
   return cfg.jobs[name];
 }
-function poll(api,offset) {
-  return api('getUpdates',{offset,timeout:25,limit:10,allowed_updates:['message']});
+function poll(api,offset,timeout=25) {
+  return api('getUpdates',{offset,timeout,limit:10,allowed_updates:['message']});
 }
 export function scheduleList(db) {
   return db.schedules().map(x=>x.name+' '+x.time+' '+x.zone).join('\n') || 'No built-in schedules.';
@@ -226,9 +286,13 @@ async function listen(ctx,api) {
   const {db,cfg}=ctx;
   console.log('Listening for private commands. Ctrl+C to stop.');
   for (;;) {
+    if(cfg.continuity===true){
+      try {await syncLinks(ctx);}catch{console.error('Session sync unavailable. Check the local CLI.');}
+      for(const [key,p] of ctx.pending||[])if(p.until<Date.now())ctx.pending.delete(key);
+    }
     await tick(ctx);
     let batch;
-    try { batch=await poll(api,db.offset(cfg.bot)); }
+    try { batch=await poll(api,db.offset(cfg.bot),cfg.continuity===true?5:25); }
     catch(e) {
       if (/\((401|409)\)/.test(safe(e))) throw e;
       console.error(safe(e)); await sleep(30000); continue;
@@ -237,7 +301,7 @@ async function listen(ctx,api) {
       if (u.update_id<db.offset(cfg.bot)) continue;
       try {
         const reply=await handle(ctx,u);
-        if (reply) await ctx.send(reply,u.message.message_thread_id || (u.message.text.trim()==='/schedules'?'reports':'tasks'));
+        if (reply) await ctx.send(reply,u.message.message_thread_id || (u.message.text?.trim()==='/schedules'?'reports':'tasks'));
       } catch(e) {
         console.error(safe(e));
         if (!safe(e).startsWith('Delivery unknown')) await ctx.send(safe(e),'alerts').catch(()=>{});
@@ -308,10 +372,14 @@ export function windowsPlan(owner,name,time,zone,provider,node=process.execPath,
 function installed(tool) { return !!findTool(tool); }
 export function schedulers() {
   const hermes=installed('hermes'), paseo=installed('paseo');
+  const systemd=installed('systemctl'), codex=installed('codex');
   const mac=process.platform==='darwin' && existsSync('/bin/launchctl');
-  const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'YOUR_IANA_ZONE';
   return [
     `Optional tools on PATH (not a service check): Hermes ${hermes?'found':'not found'}, Paseo ${paseo?'found':'not found'}.`,
+    'Keep the current owner first. Check active system timers, Paseo, Hermes and OS jobs before creating anything.',
+    systemd && 'systemctl found: verify systemctl --user list-timers --all and a working route to the desktop. Do not install Aside on a headless scheduler.',
+    codex && 'Codex CLI found: only use Codex Automations if independently available and no existing scheduler is suitable. CLI presence alone is insufficient.',
     'Daily options after pairing (schedule add registers immediately): choose only ONE. Keep existing schedules in place.',
     hermes && `Hermes: node bridge.mjs plan hermes example 09:00 ${zone}`,
     paseo && `Paseo: node bridge.mjs plan paseo example 09:00 ${zone} codex (replace codex with your provider)`,
@@ -348,9 +416,8 @@ ${argv}
 }
 
 export function dateKey(name,zone,now=new Date()) {
-  if(zone==='local') zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
   check(taskName.test(name) && typeof zone==='string' && /^[A-Za-z0-9_+/-]+$/.test(zone),'Check task and IANA timezone.');
-  try { return name+'-'+new Intl.DateTimeFormat('sv-SE',{timeZone:zone}).format(now); }
+  try { return name+'-'+new Intl.DateTimeFormat('sv-SE',zone==='local'?{}:{timeZone:zone}).format(now); }
   catch { throw new Notice('Invalid IANA timezone.'); }
 }
 export function plan(owner,name,time,zone,provider) {
@@ -360,6 +427,13 @@ export function plan(owner,name,time,zone,provider) {
   check(/^([01]\d|2[0-3]):[0-5]\d$/.test(time),'Expected HH:MM (24h).');
   const [h,m]=time.split(':').map(Number);
   if(owner==='mac') return macPlan(name,h,m);
+  if(owner==='codex' || owner==='systemd') {
+    const line=[process.execPath,script,'daily',name,zone].map(windows?psQuote:quote).join(' ');
+    return [owner==='codex'?'Codex Automations (preview only; verify availability and cost first).':'Existing systemd user timer (preview only; requires an already configured desktop execution route).',
+      'Check for duplicate or paused jobs. Run daily at '+time+' in '+zone+' on the paired desktop as its signed-in user.',
+      'Run exactly once, no retry or additional message:',(windows?'& ':'')+line,
+      'Verify registration and next run in the scheduler. Never install a second trigger.'].join('\n');
+  }
   const cron=quote(`${m} ${h} * * *`);
   if(windows) return windowsPlan(owner,name,time,zone,provider);
   const cmd=[process.execPath,script,'daily',name,zone].map(quote).join(' ');
@@ -382,7 +456,7 @@ export function plan(owner,name,time,zone,provider) {
 async function main([action,...args]) {
   if(!windows) process.umask(0o077);
   if (!action || action==='help') {
-    console.log('node install.mjs --check | node install.mjs | node bridge.mjs topics setup | topics list | topics test | schedule add TASK HH:MM [ZONE] | schedule list | schedule remove TASK | schedulers | bot | plan mac TASK HH:MM | doctor | run TASK | daily TASK ZONE | plan hermes|paseo TASK HH:MM ZONE [PROVIDER] | status | resolve ID inspected'); return;
+    console.log('node install.mjs --check | node install.mjs | node bridge.mjs topics setup | topics list | topics test | topics bind ROLE THREAD_ID | link SESSION_ID THREAD_ID | schedule add TASK HH:MM [ZONE] | schedule list | schedule remove TASK | schedulers | bot | plan mac TASK HH:MM | doctor | run TASK | daily TASK ZONE | plan systemd|codex|hermes|paseo TASK HH:MM ZONE [PROVIDER] | status | resolve ID inspected'); return;
   }
   if(action==='schedulers') { console.log(schedulers()); return; }
   mkdirSync(root,{recursive:true,mode:0o700});
@@ -417,9 +491,15 @@ async function main([action,...args]) {
   const api=telegram(token);
   const db=ledger(join(root,'state.db'));
   const send=sender(api,cfg,db);
-  const ctx={cfg,db,send,execute:aside};
+  const ctx={cfg,db,send,execute:aside,api,download:path=>downloadVoice(token,path)};
   try {
-    if(action==='topics') {
+    if(action==='link') {
+      check(cfg.continuity===true && cfg.allowAsk===true && /^[a-zA-Z0-9_][\w-]{0,127}$/.test(args[0]||''),'Enable conversations and supply a session ID.');
+      const thread=Number(args[1]);
+      check(validId(thread),'Supply a verified conversation thread number.');
+      await linkLocal(ctx,args[0],thread);
+      console.log('Linked. Previous answer not forwarded.');
+    } else if(action==='topics') {
       check(args.length>0,'Use topics list | setup | test | bind ROLE THREAD_ID');
       console.log(await connectTopics(api,cfg,db,...args));
     }
@@ -431,7 +511,9 @@ async function main([action,...args]) {
       console.log('CLI installed; Telegram reachable. Browser authentication and delivery not tested.');
     } else if(action==='resolve') {
       check(args[1]==='inspected','Inspect the original session first. Use resolve ID inspected.');
-      db.finish(args[0],'reviewed'); console.log('Closed without replay.');
+      db.finish(args[0],'reviewed');
+      for(const row of db.links(cfg))if(row.run===args[0]){row.run=null;row.progress=null;db.save(cfg,row);}
+      console.log('Closed without replay.');
     } else if(action==='bot') await listen(ctx,api);
     else if(action==='run' || action==='daily') {
       const prompt=job(cfg,args[0]);

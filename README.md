@@ -41,7 +41,23 @@ Restart with `node bridge.mjs bot`. Keep exactly one listener running. Ctrl+C st
 
 - `node bridge.mjs topics list` shows locally recorded IDs and receipt status. `node bridge.mjs topics test` sends a fresh notice to each connected thread. `node bridge.mjs topics setup` resumes setup without recreating verified threads.
 - If creation timed out, check the private bot chat before doing anything else. Find the existing topic or create the missing one manually after confirming it is absent. A Telegram link `https://t.me/BOT_NAME/123` identifies thread `123`. Run `node bridge.mjs topics bind tasks 123` using the actual ID and role (`tasks`, `reports` or `alerts`). It sends a test and checks the receipt. Resume `topics setup`. Never paste the private pairing URL into a command. Partially configured routes do not fall back to another chat.
-- This is message routing, not shared agent context. Each request starts a new Aside session. Only the paired owner in the private chat can submit commands.
+- By default each request starts a new session. Conversation mode below is optional. Only the paired owner in the private chat can submit commands.
+
+## Continue the same conversation on two screens
+
+**Opt in, not a migration.** Stop the old listener, update the existing checkout, run `node install.mjs --check` and `node --test bridge.test.mjs`, then rerun `node install.mjs` in a private terminal. Keep the same bot, account, state folder and schedules. Accept conversation mode only for a dedicated private bot. It enables `continuity` and `allowAsk`: ordinary text can instruct a signed-in browser. `shareAnswers` (full replies) and `syncTitles` (shortened topic names) are separate choices. Both can disclose sensitive content. No titles or replies are exported from unrelated sessions.
+
+1. Start **one** listener. Type a harmless request in **Direct tasks**. `/session` gives the Aside ID. Open that session on the desktop and continue there. A new final answer returns to the linked topic, or a completion notice if sharing is off. Return to Telegram and type another message to resume. No history import or extra summarization model.
+2. Send `/new` in a conversation to create another verified topic. If creation is uncertain, inspect `node bridge.mjs topics list` and use `topics bind chat-N THREAD_ID` with the reported role. Do not repeat creation blindly.
+3. Starting on desktop? Choose an empty verified conversation, stop the listener and run `node bridge.mjs link SESSION_ID THREAD_ID` locally, then restart. Use `aside session list --json` privately to identify the session. Only idle, saved, non-private user sessions with `guard` or `ask` qualify. Existing permissions are not changed. `/unlink` disconnects an idle link without deleting either side. Disable `continuity` to stop syncing. `/run` and scheduled jobs stay independent.
+
+One bridge run at a time. A busy session is not steered or queued. Wait or use Aside. The CLI exposes the **latest** answer, not a stream of every turn: repeated identical replies and intermediate results between polls may not appear. Keep sessions visible in the CLI list. A running session ID is persisted to check completion after restart; an unknown submission is not replayed. Check `/status` and inspect locally before resolving a stuck run. Changing account or bot requires a separate state directory; never repurpose another account's state.
+
+### Voice notes without a transcription server
+
+The installer checks installed offline languages and Ogg decoding. macOS 26 with Swift and installed SpeechTranscriber assets can use Apple Speech and system `afconvert`. Windows uses installed System.Speech dictation recognizers via Windows PowerShell. If the system cannot decode Ogg, install FFmpeg separately. An existing `whisper-cli` and local model file are optional alternatives. No model download, microphone capture, hosted transcription or background installation. If no suitable engine is available, keep using text. Re-run setup after installing missing tools. Remove `voice` from config and restart to disable.
+
+Send a Telegram voice note (up to 5 minutes, 12 MiB). Check the preview, then send `/confirm` in that topic within two minutes. `/cancel` discards it; typing corrected text submits that text instead. Only the latest preview is kept in memory per topic. A restart clears it. Previews over 3,000 characters are rejected. Audio is decoded in a temporary directory removed after processing. **Telegram still carries the note and preview** even with answer sharing off. Don't dictate secrets. No audio is sent to a separate speech service.
 
 ## Customize
 
@@ -66,11 +82,11 @@ Edit `~/.aside-bridge/config.json` locally. Keep the generated IDs, account and 
 | `/status` | Latest local bridge record, not a live browser view |
 | `/ask Read the title of example.com` | Free-form agent request, only if `allowAsk` is true |
 
-Treat `allowAsk` as granting your Telegram account access to a signed-in agent. **Guard is not a read-only sandbox.** Enabling `shareAnswers` sends up to 3,500 characters of the agent's response to Telegram, without content filtering. Telegram bot chats are not end-to-end encrypted. Use public, low-risk tasks and a dedicated browser profile. Do not put secrets in prompts, logs or issues.
+Treat `allowAsk` as granting your Telegram account access to a signed-in agent. **Guard is not a read-only sandbox.** Enabling `shareAnswers` sends full linked replies in chunks and up to 3,500 characters for standalone jobs to Telegram, without content filtering. Telegram bot chats are not end-to-end encrypted. Use public, low-risk tasks and a dedicated browser profile. Do not put secrets in prompts, logs or issues.
 
 ## Run daily at 09:00
 
-Check existing and paused jobs first. Use one scheduler per task. If Hermes or Paseo is already active, you can reuse it. If not, **there is nothing else to install**. Detection checks commands, not service health.
+Check existing and paused jobs first. Use one scheduler per task. Use an existing working system timer, Paseo, Hermes or OS scheduler first. Otherwise check Codex Automations, then use the built-in clock. Never register an Aside Routine. `node bridge.mjs plan systemd example 09:00 UTC` and `plan codex example 09:00 UTC` print handoff instructions only. A remote timer needs an existing authorized route to the paired desktop; do not move the bot or credentials. Detection checks commands, not service health.
 
 ### Built in: Windows and macOS
 

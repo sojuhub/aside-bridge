@@ -2,11 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findTool } from './platform.mjs';
+
+import {probeVoice,chooseVoice} from './voice.mjs';
 
 const file=fileURLToPath(new URL('./bridge.mjs',import.meta.url));
 const state=join(homedir(),'.aside-bridge');
@@ -36,6 +38,9 @@ async function start(){
   } catch {throw Error('Install Node.js 24 LTS with SQLite: https://nodejs.org/en/download');}
   if(!['darwin','win32'].includes(process.platform)) throw Error('A local Aside desktop on Windows or macOS is required. Run this there, not in WSL or Linux.');
   invoke(['schedulers']);
+  const info=await probeVoice();
+  console.log('Local voice: installed offline languages: '+(info.langs.join(', ')||'none detected')+
+    '; whisper-cli: '+(info.whisper?'found':'not found')+'; Ogg decoder: '+(info.decoder||'missing; install FFmpeg to use voice'));
   const aside=findTool('aside');
   if(!aside || spawnSync(aside,['--version'],{timeout:8000,stdio:'ignore'}).status!==0)
     throw Error('Install the local Aside CLI in Settings > Developers, reopen your terminal, then rerun this check.');
@@ -63,6 +68,22 @@ async function start(){
   console.log('Private topics: Direct tasks, Scheduled reports, Action needed. Each new topic receives a test notice.');
   const opt=await prompt(configured?'Set up or resume these topics on your dedicated bot? [y/N] ':'Enable and connect these three private topics? [Y/n] ');
   if(/^y$/i.test(opt) || (!configured && opt==='')) invoke(['topics','setup']);
+  console.log('Optional conversations: a verified task topic can resume the same guarded Aside session. Plain messages can trigger browser actions. Bot chats are not end-to-end encrypted.');
+  if(/^y$/i.test(await prompt('Enable conversations and free-form requests? [y/N] '))) {
+    const path=join(state,'config.json');
+    const original=readFileSync(path,'utf8'), config=JSON.parse(original);
+    config.continuity=true; config.allowAsk=true;
+    if(config.shareAnswers!==true)config.shareAnswers=/^y$/i.test(await prompt('Send full replies, including new desktop replies in linked conversations, to Telegram? [y/N] '));
+    if(config.syncTitles!==true)config.syncTitles=/^y$/i.test(await prompt('Copy short versions of session titles to Telegram? Titles may contain private information. [y/N] '));
+    if(!config.voice && info.decoder && (info.langs.length || info.whisper)) {
+      console.log('Optional voice: recognize locally, return a Telegram transcript, then wait for /confirm.');
+      config.voice=await chooseVoice(info,prompt);
+    }
+    if(readFileSync(path,'utf8')!==original || !statSync(path).isFile())throw Error('Settings changed. Review locally.');
+    const temp=path+'.'+randomBytes(8).toString('hex');
+    writeFileSync(temp,JSON.stringify(config,null,2)+'\n',{flag:'wx',mode:0o600});renameSync(temp,path);
+    console.log('Use a verified Direct tasks topic. /new opens another private topic. /session shows the link. Restart the existing listener once.');
+  }
   console.log('The optional test visits example.com via Aside and sends a completion notice. Model usage may cost credits.');
   if(!configured && (await prompt('Run this example now? [y/N] ')).toLowerCase()==='y') {
     invoke(['run','example']);

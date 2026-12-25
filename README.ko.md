@@ -44,9 +44,27 @@ node install.mjs
 - `node bridge.mjs doctor`는 CLI와 Telegram 연결만 확인합니다. 실제 브라우저 로그인 성공과 다릅니다.
 - `node bridge.mjs topics list`에서 세 항목이 각각 다른 번호와 `verified`로 표시되는지 확인하세요. `node bridge.mjs topics test`는 각 토픽에 새 확인 메시지를 보냅니다.
 - 토픽 모드가 꺼져 있다면 BotFather에서 해당 봇의 개인 토픽을 켜고 `node bridge.mjs topics setup`을 실행하세요. 기존에 검증된 토픽은 다시 만들지 않습니다.
-- 생성 결과가 불분명하면 Telegram에서 실제 토픽부터 확인하세요. 없다면 직접 만들고, 토픽 링크가 `https://t.me/BOT_NAME/123`이라면 `node bridge.mjs topics bind tasks 123`처럼 실제 번호와 역할(`tasks`, `reports`, `alerts`)로 연결하세요. 확인 메시지 접수 후 `topics setup`을 다시 진행합니다. 토픽은 메시지 분류용입니다. 작업마다 새 Aside 세션이 시작됩니다.
+- 생성 결과가 불분명하면 Telegram에서 실제 토픽부터 확인하세요. 없다면 직접 만들고, 토픽 링크가 `https://t.me/BOT_NAME/123`이라면 `node bridge.mjs topics bind tasks 123`처럼 실제 번호와 역할(`tasks`, `reports`, `alerts`)로 연결하세요. 확인 메시지 접수 후 `topics setup`을 다시 진행합니다. 기본 모드는 작업마다 새 세션을 시작합니다. 아래 대화 모드로 같은 세션을 이어갈 수 있습니다.
+
+## Telegram과 Aside에서 같은 대화 이어가기
+
+기존 수신기를 멈추고 설치 폴더를 업데이트하세요. `node install.mjs --check`와 `node --test bridge.test.mjs`를 실행한 뒤 개인 터미널에서 `node install.mjs`를 다시 실행하세요. 봇과 설정 폴더, 기존 예약은 그대로 둡니다. 대화 모드를 선택하면 `continuity`와 `allowAsk`가 켜져 일반 메시지로 로그인된 브라우저에 작업을 지시할 수 있습니다. 답변 전체 공유(`shareAnswers`)와 토픽 제목 동기화(`syncTitles`)는 따로 선택합니다. 제목도 민감한 내용을 포함할 수 있습니다.
+
+1. 수신기 **하나만** 실행하고 Direct tasks에 간단한 질문을 보내세요. `/session`으로 ID를 확인하고 같은 대화를 Aside에서 이어가세요. 새 답변은 연결된 토픽에만 돌아옵니다. 공유가 꺼져 있으면 완료 알림만 옵니다.
+2. 새 대화는 `/new`로 토픽을 만든 뒤 그 안에서 시작합니다. 생성 결과가 불분명하면 다시 만들지 말고 `node bridge.mjs topics list`에서 역할을 확인한 뒤 `topics bind chat-N THREAD_ID`로 연결하세요.
+3. 컴퓨터에서 시작한 대화는 빈 대화 토픽을 고르고 수신기를 멈춘 뒤 `node bridge.mjs link SESSION_ID THREAD_ID`로 연결하고 다시 시작합니다. `aside session list --json`은 개인 터미널에서만 확인하세요. 저장된 일반 사용자 세션 중 작업이 끝난 `guard` 또는 `ask` 세션만 연결됩니다. 과거 답변은 보내지 않습니다. `/unlink`는 대화를 지우지 않고 연결만 해제합니다.
+
+동시에 브리지 작업 하나만 실행합니다. 진행 중 보낸 지시는 자동으로 끼워 넣거나 대기시키지 않습니다. `/run`과 예약 작업은 별도 실행입니다. CLI 목록에 보이는 세션의 최신 답변을 확인하므로 확인 사이에 끝난 여러 답변이나 동일한 답변은 생략될 수 있습니다. 재시작하면 저장된 실행 ID를 확인하며 결과가 불명확한 작업을 다시 실행하지 않습니다.
+
+### 내 컴퓨터에서 음성 인식하기
+
+설치 마법사가 오프라인 언어와 Ogg 디코더를 확인합니다. Mac은 macOS 26의 Apple Speech 언어 모델과 Swift, 기본 `afconvert`를 사용합니다. Windows는 Windows PowerShell에서 설치된 System.Speech 인식기를 확인합니다. 기본 Ogg 변환기가 없으면 FFmpeg가 필요합니다. 이미 설치된 `whisper-cli`와 로컬 모델도 선택할 수 있습니다. 사용 가능한 도구가 없으면 텍스트로 계속 사용하세요. 모델을 자동 설치하거나 외부 전사 서버로 보내지 않습니다.
+
+음성 메시지(최대 5분·12MiB)는 먼저 전사문으로 돌아옵니다. 2분 안에 같은 토픽에서 `/confirm`으로 실행하거나 `/cancel`로 취소하세요. 정정한 문장을 입력하면 그 문장으로 실행합니다. 토픽별 최신 전사문만 메모리에 보관하고 재시작하면 사라집니다. 3,000자를 넘으면 실행하지 않습니다. 오디오는 처리 후 임시 폴더에서 삭제합니다. 답변 공유를 꺼도 음성과 전사문은 Telegram에 남으니 비밀정보를 말하지 마세요. 설정에서 `voice`를 제거하고 다시 시작하면 꺼집니다.
 
 ## 매일 오전 9시 예약하기
+
+이미 가동 중인 시스템 타이머·Paseo·Hermes·운영체제 예약을 우선합니다. 없다면 Codex Automations를 확인하고, 그것도 없으면 내장 예약을 사용합니다. Aside 자체 루틴은 등록하지 않습니다. `node bridge.mjs plan systemd example 09:00 UTC` 또는 `plan codex example 09:00 UTC`는 인계용 안내만 출력합니다. 원격 타이머는 기존에 승인된 데스크톱 실행 경로가 있을 때만 사용하세요.
 
 기존 예약은 원래 쓰던 도구에서 관리합니다. **같은 작업을 두 곳에 등록하지 마세요.** `node bridge.mjs schedulers`로 설치된 도구를 확인할 수 있지만 서비스 가동 여부는 별도입니다.
 
@@ -73,7 +91,7 @@ Hermes는 `--timezone`과 `--no-agent` 지원이 필요합니다. Paseo는 본�
 사용자 홈 폴더의 `.aside-bridge/config.json`에서 `jobs`에 작업을 추가하고 수신기를 다시 시작하세요. 기존 계정과 경로는 유지하세요. 예를 들어 `jobs` 안에 `"news": "https://news.ycombinator.com 첫 기사 제목 3개를 알려줘. 게시하지 마."`를 추가하면 `/run news`를 사용할 수 있습니다.
 
 - `allowAsk: true`로 설정하면 `/ask 오늘 서울 날씨를 알려줘`처럼 자유롭게 지시할 수 있습니다. Telegram 계정에 로그인된 브라우저의 작업 권한을 주는 셈입니다. `guard`는 읽기 전용이 아닙니다.
-- `shareAnswers: true`이면 답변 앞부분 최대 3,500자를 필터 없이 전송합니다. 봇 대화는 종단 간 암호화되지 않습니다. 두 옵션은 기본으로 꺼져 있고 완료 여부만 전송합니다.
+- `shareAnswers: true`이면 연결된 대화는 전체를 나눠서, 단발 작업은 최대 3,500자를 필터 없이 전송합니다. 봇 대화는 종단 간 암호화되지 않습니다. 두 옵션은 기본으로 꺼져 있고 완료 여부만 전송합니다.
 - `node bridge.mjs status` 또는 `/status`로 최근 기록을 확인합니다. `started`에서 멈췄다면 실제 Aside 작업이 끝났는지 먼저 확인한 뒤 `node bridge.mjs resolve 실행ID inspected`로 기록만 닫으세요. `delivery-unknown`이면 결과부터 확인하세요. 재전송하려고 원래 작업을 반복하지 마세요.
 - Mac은 `bot.key`에 사용자 전용 권한으로 평문을 저장하고 Windows는 현재 사용자 DPAPI를 사용합니다. 설정 폴더를 공유하지 마세요. 삭제하려면 먼저 예약과 봇을 끄고 BotFather에서 토큰을 폐기한 뒤 로컬 상태와 설치 폴더를 정리하세요.
 

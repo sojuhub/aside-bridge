@@ -211,3 +211,79 @@ test('uncertain topic creation blocks duplicate and wrong-topic receipt fails cl
   await assert.rejects(sender(api,c.cfg,c.db)('message','tasks'),/not verified/);
   assert.match(await connectTopics(api,c.cfg,c.db,'bind','tasks','77'),/77 verified/);
 });
+
+import {syncLinks,linkLocal,titleFor} from './continuity.mjs';
+import {chooseVoice,downloadVoice} from './voice.mjs';
+function conversation(t,path) {
+  const c=fixture(t,path);
+  Object.assign(c.cfg,{continuity:true,allowAsk:true,shareAnswers:true,account:'test'});
+  c.db.bind(c.cfg,'tasks',5,true);
+  c.state={session:{id:'example-session',status:'idle',trigger:{type:'user'},permissionMode:'guard',updatedAt:1},answer:'first'};
+  c.cli=async (_,args)=>{c.calls.push(args);return args[1]==='list'?{sessions:[c.state.session]}:structuredClone(c.state);};
+  return c;
+}
+const dm=(text,id=10,extra={})=>({...update(text,{message_thread_id:5,...extra}),update_id:id});
+test('Telegram starts guarded; desktop replies once; Telegram resumes the same session',async t=>{
+  const c=conversation(t);
+  await handle(c,dm('hello'));
+  assert.deepEqual(c.calls[0].slice(0,3),['exec','--permission','guard']);
+  c.state.answer='desktop';c.state.session.updatedAt=2;
+  await syncLinks(c);await syncLinks(c);
+  assert.deepEqual(c.messages,['first','desktop']);
+  await handle(c,dm('next',11));
+  assert.deepEqual(c.calls.at(-1).slice(0,3),['session','resume','example-session']);
+  const n=c.calls.length;await handle(c,dm('next',11));assert.equal(c.calls.length,n);
+  await handle(c,dm('/unlink',12));assert.equal(c.db.links(c.cfg).length,0);
+});
+test('link does not export history or permit private or privileged sessions',async t=>{
+  const c=conversation(t);
+  for(const bad of [{incognito:true},{ephemeral:true},{permissionMode:'full-access'},{trigger:{type:'routine'}},{status:'running'}]){
+    const old=c.state.session;c.state.session={...old,...bad};
+    await assert.rejects(linkLocal(c,'example-session',5));c.state.session=old;
+  }
+  await linkLocal(c,'example-session',5);await syncLinks(c);assert.deepEqual(c.messages,[]);
+  assert.equal(c.db.links({...c.cfg,account:'another'}).length,0);
+  c.state.session.status='running';assert.match(await handle(c,dm('amend')),/Nothing submitted/);
+  assert.equal(c.calls.some(a=>a.includes('resume')),false);
+});
+test('pending result survives listener restart without replay',async t=>{
+  const file=join(temp(t),'state.db'), c=conversation(t,file);
+  c.state.session.status='running';c.state.answer=null;
+  await handle(c,dm('long'));assert.equal(c.db.busy(),true);
+  assert.match(await handle(c,dm('wait',12)),/Busy/);
+  const after=conversation(t,file);after.cfg.shareAnswers=false;
+  await syncLinks(after);await syncLinks(after);
+  assert.equal(after.db.busy(),false);assert.deepEqual(after.messages,['Answer ready in Aside.']);
+  assert.equal(after.calls.some(a=>a[0]==='exec'),false);
+});
+test('new conversation topic has a verified receipt and does not duplicate',async t=>{
+  const c=conversation(t);let creates=0;
+  c.api=async method=>method==='createForumTopic'?{message_thread_id:100+(++creates)}:{message_id:1,chat:{id:42},message_thread_id:101};
+  await handle(c,dm('/new'));await handle(c,dm('/new'));
+  assert.equal(creates,1);assert.ok(c.db.topics(c.cfg).find(r=>r.thread===101).verified);
+  assert.match(titleFor('password: should not appear'),/Aside$/);
+});
+test('voice preview: owner + verified thread only, confirm once or replace',async t=>{
+  const c=conversation(t);c.cfg.voice={engine:'native'};let count=0;
+  c.transcribe=async()=>{count++;return 'sample request';};
+  const note=dm(undefined,50,{voice:{file_id:'x'}});
+  for(const extra of [{from:{id:99}},{message_thread_id:7},{forward_origin:{}},{date:1}])await handle(c,{...note,message:{...note.message,...extra}});
+  assert.equal(count,0);await handle(c,note);assert.equal(c.calls.length,0);assert.match(c.messages[0],/sample request/);
+  await handle(c,dm('/confirm',51));assert.equal(c.calls[0].at(-1),'sample request');
+  assert.match(await handle(c,dm('/confirm',52)),/No active/);
+  await handle(c,{...note,update_id:53});await handle(c,dm('corrected',54));assert.equal(c.calls.at(-1).at(-1),'corrected');
+  assert.match(await handle(c,dm('/confirm',55)),/No active/);
+});
+test('speech fallback never downloads a model; block remote file paths',async()=>{
+  assert.equal(await chooseVoice({decoder:null,langs:['en-US']},()=>assert.fail()),undefined);
+  assert.deepEqual(await chooseVoice({decoder:'native',langs:['en-US']},async()=>'en-us'),{engine:'native',lang:'en-US'});
+  await assert.rejects(downloadVoice('dummy','https://example.com/voice.ogg',()=>assert.fail()));
+  const data=await downloadVoice('dummy','voice/file_1.oga',async(_,opts)=>{assert.equal(opts.redirect,'error');return new Response('OggS');});
+  assert.equal(data.toString(),'OggS');
+});
+test('scheduler handoffs are previews, never an Aside routine',()=>{
+  for(const owner of ['systemd','codex']){
+    const text=plan(owner,'example','09:00','UTC');assert.match(text,/preview only/);assert.match(text,/daily/);assert.doesNotMatch(text,/routine/i);
+    assert.throws(()=>plan(owner,'../invalid','09:00','UTC'));
+  }
+});
