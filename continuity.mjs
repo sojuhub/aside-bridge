@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { childEnv } from './platform.mjs';
+import { modelFlags } from './models.mjs';
 
 const valid = id => typeof id === 'string' && /^[A-Za-z0-9_][\w-]{0,127}$/.test(id);
 const digest = text => createHash('sha256').update(text || '').digest('hex');
@@ -49,7 +50,7 @@ export async function linkLocal(ctx,sid,thread) {
   if(!allowed(data.session,sid)||!empty(data.session)) throw Error('Only idle guarded sessions can be linked');
   db.attach(cfg,thread,sid,data.answer||'');
 }
-export async function startTurn(ctx,thread,prompt,id) {
+export async function startTurn(ctx,thread,prompt,id,selection) {
   const {cfg,db}=ctx;
   if(db.has(id)) return;
   const row=db.links(cfg).find(r=>r.thread===thread);
@@ -59,7 +60,7 @@ export async function startTurn(ctx,thread,prompt,id) {
     if(!allowed(session,row.sid)||!empty(session)) return 'Not idle or no longer eligible. Nothing submitted.';
   }
   if(!db.claim(id))return;
-  const args=row?['session','resume',row.sid]:['exec','--permission','guard'];
+  const args=row?['session','resume',row.sid]:['exec','--permission','guard',...modelFlags(selection)];
   const data=await call(ctx,[...args,'--timeout','1s','--',prompt]);
   const sid=data.session.id;
   if(!allowed(data.session,row?.sid||sid)) throw Error('Inspect the original run locally');

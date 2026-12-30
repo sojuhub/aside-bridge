@@ -69,6 +69,10 @@ Edit `~/.aside-bridge/config.json` locally. Keep the generated IDs, account and 
 {
   "allowAsk": false,
   "shareAnswers": false,
+  "models": [
+    { "key": "normal", "label": "Normal", "model": "aside/normal" },
+    { "key": "instant", "label": "Instant", "model": "aside/instant", "effort": "low" }
+  ],
   "jobs": {
     "example": "Visit https://example.com and return only the heading.",
     "news": "Read the three top headlines at https://news.ycombinator.com. Return titles and links only. Do not click or post."
@@ -81,6 +85,8 @@ Edit `~/.aside-bridge/config.json` locally. Keep the generated IDs, account and 
 | `/schedules` | Built-in schedule list only |
 | `/jobs` | Named tasks, not their prompts |
 | `/run news` | Run your saved task once |
+| `/model` | Open the inline model picker for this chat/topic (`/model <key>`, `/model <key> --reasoning <level>`, or `/model reset`) |
+| `/reasoning` | Open the inline reasoning effort picker (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultrabrowse`, or `reset`) |
 | `/status` | Latest local bridge record, not a live browser view |
 | `/ask Read the title of example.com` | Free-form agent request, only if `allowAsk` is true |
 

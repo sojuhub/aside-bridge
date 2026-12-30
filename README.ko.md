@@ -96,6 +96,7 @@ Hermes는 `--timezone`과 `--no-agent` 지원이 필요합니다. Paseo는 본�
 
 - `allowAsk: true`로 설정하면 `/ask 오늘 서울 날씨를 알려줘`처럼 자유롭게 지시할 수 있습니다. Telegram 계정에 로그인된 브라우저의 작업 권한을 주는 셈입니다. `guard`는 읽기 전용이 아닙니다.
 - `shareAnswers: true`이면 연결된 대화는 전체를 나눠서, 단발 작업은 최대 3,500자를 필터 없이 전송합니다. 봇 대화는 종단 간 암호화되지 않습니다. 두 옵션은 기본으로 꺼져 있고 완료 여부만 전송합니다.
+- Telegram에서 `/model`로 모델 버튼 선택기(또는 `/model 키`, `/model 키 --reasoning 강도`, `/model reset`), `/reasoning`으로 추론 강도 버튼 선택기(`off`~`ultrabrowse`, `reset`)를 각각 독립적으로 바꿀 수 있습니다. 모델 목록은 `config.json`의 `models` 배열로 지정하고 `node bridge.mjs models`로 확인합니다. 이미 연결된 대화 세션은 `/unlink`나 `/new` 전까지 기존 설정을 유지합니다.
 - `node bridge.mjs status` 또는 `/status`로 최근 기록을 확인합니다. `started`에서 멈췄다면 실제 Aside 작업이 끝났는지 먼저 확인한 뒤 `node bridge.mjs resolve 실행ID inspected`로 기록만 닫으세요. `delivery-unknown`이면 결과부터 확인하세요. 재전송하려고 원래 작업을 반복하지 마세요.
 - Mac은 `bot.key`에 사용자 전용 권한으로 평문을 저장하고 Windows는 현재 사용자 DPAPI를 사용합니다. 설정 폴더를 공유하지 마세요. 삭제하려면 먼저 예약과 봇을 끄고 BotFather에서 토큰을 폐기한 뒤 로컬 상태와 설치 폴더를 정리하세요.
 

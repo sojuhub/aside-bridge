@@ -13,6 +13,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import {sessionStore,startTurn,syncLinks,linkLocal} from './continuity.mjs';
 import {transcribe,downloadVoice} from './voice.mjs';
+import {modelFlags,modelStore,resolveModel,parseModelArgs,pickerMessage,handleModelCallback,reasoningPickerMessage,selectModel,selectReasoning,modelsSummary} from './models.mjs';
 
 const root = join(homedir(), '.aside-bridge');
 const settings = join(root, 'config.json');
@@ -20,7 +21,7 @@ const keyFile = join(root, 'bot.key');
 const script = fileURLToPath(import.meta.url);
 const taskName = /^[a-z][a-z0-9-]{0,39}$/;
 const privatePath = p => windows || !(statSync(p).mode & 0o077);
-const hint = '/schedule help • /jobs • /schedules • /run example • /status • /ask <task> (opt-in)';
+const hint = '/model • /reasoning • /schedule help • /jobs • /schedules • /run example • /status • /ask <task> (opt-in)';
 class Notice extends Error {}
 function check(ok, msg) { if (!ok) throw new Notice(msg); }
 function safe(err) { return err instanceof Notice ? err.message : 'Unexpected error. Check your local setup; no automatic replay.'; }
@@ -38,6 +39,7 @@ export function ledger(path) {
   return {
     engine,
     ...sessionStore(db),
+    ...modelStore(db),
     topics: cfg => db.prepare('SELECT role,thread,verified FROM topics WHERE bot=? AND owner=?').all(cfg.bot,cfg.owner),
     reserve: (cfg,role) => db.prepare('INSERT OR IGNORE INTO topics(bot,owner,role) VALUES (?,?,?)').run(cfg.bot,cfg.owner,role).changes,
     bind: (cfg,role,id,ok) => db.prepare('INSERT INTO topics VALUES (?,?,?,?,?) ON CONFLICT(bot,owner,role) DO UPDATE SET thread=excluded.thread,verified=excluded.verified').run(cfg.bot,cfg.owner,role,id,Number(ok)),
@@ -94,9 +96,9 @@ export function telegram(token, request=fetch) {
   };
 }
 
-export async function aside(cfg, prompt) {
+export async function aside(cfg, prompt, selection) {
   const { stdout } = await promisify(execFile)(cfg.aside, ['exec','--host','local','--account',cfg.account,
-    '--permission','guard','--timeout','5m','--',prompt], {
+    '--permission','guard',...modelFlags(selection),'--timeout','5m','--',prompt], {
     timeout:320000, maxBuffer:2**20, cwd:homedir(),
     windowsHide:true,env:childEnv(homedir())
   });
@@ -107,7 +109,7 @@ const topicNames={tasks:'Direct tasks',reports:'Scheduled reports',alerts:'Actio
 const topicHints={tasks:'Send /jobs or /run example here.',reports:'Scheduled results arrive here. /schedules lists built-in times.',alerts:'Check /status here before retrying any failed run.'};
 const validId=n=>Number.isSafeInteger(n) && n>0;
 export function sender(api,cfg,db) {
-  return async (text,route='tasks',fold=false)=>{
+  return async (text,route='tasks',fold=false,extra={})=>{
     const rows=db.topics(cfg);
     let thread;
     if(rows.length) {
@@ -115,14 +117,15 @@ export function sender(api,cfg,db) {
       check(row?.verified && validId(row.thread),'Topic not verified. Inspect node bridge.mjs topics list.');
       thread=row.thread;
     }
-    return post(api,cfg,text,thread,fold);
+    return post(api,cfg,text,thread,fold,extra);
   };
 }
-async function post(api,cfg,text,thread,fold=false) {
+async function post(api,cfg,text,thread,fold=false,extra={}) {
   const escape=value=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
   if(fold)text='<blockquote expandable>'+escape(text)+'</blockquote>';
   const msg=await api('sendMessage',{chat_id:cfg.owner,text,protect_content:true,...(fold?{parse_mode:'HTML'}:{}),
-    ...(thread ? {message_thread_id:thread}:{}),link_preview_options:{is_disabled:true}});
+    ...(thread ? {message_thread_id:thread}:{}),...(extra?.reply_markup ? {reply_markup:extra.reply_markup}:{}),
+    link_preview_options:{is_disabled:true}});
   check(validId(msg?.message_id) && (!thread || (msg.chat?.id===cfg.owner && msg.message_thread_id===thread)),
     'Delivery unknown. Check Telegram; topic receipt did not match.');
   return msg;
@@ -171,10 +174,11 @@ export async function connectTopics(api,cfg,db,action='setup',role,number) {
   return summary();
 }
 
-export async function run(ctx, id, prompt, route='tasks') {
+export async function run(ctx, id, prompt, route='tasks', selection) {
   if (!ctx.db.claim(id)) return 'Already completed. No repeat.';
   let answer;
-  try { answer = await ctx.execute(ctx.cfg,prompt); }
+  const picked = selection !== undefined ? selection : resolveModel(ctx.cfg, ctx.db, typeof route === 'number' ? route : 0);
+  try { answer = await ctx.execute(ctx.cfg,prompt,picked); }
   catch { throw new Notice(`Unresolved ${id}. Aside may still be running. Inspect locally; no replay.`); }
   try {
     const text = ctx.cfg.shareAnswers === true ? answer : 'CLI finished. Read the answer in Aside.';
@@ -202,6 +206,44 @@ export async function newTopic(ctx,role) {
 
 export async function handle(ctx, update, now=Date.now()) {
   const {cfg,db} = ctx;
+  if (update.callback_query) {
+    const cq = update.callback_query;
+    const cm = cq.message;
+    if (!cm || cm.chat?.type !== 'private' || cm.chat.id !== cfg.owner || cq.from?.id !== cfg.owner ||
+        cq.from.is_bot || typeof cq.data !== 'string') return;
+    const isModel = cq.data.startsWith('model:') || cq.data.startsWith('mp:') || cq.data.startsWith('ms:');
+    const isReasoning = cq.data.startsWith('reasoning:');
+    if (!isModel && !isReasoning) return;
+    if (cm.message_thread_id && db.topics(cfg).length && !db.topics(cfg).some(r=>r.thread===cm.message_thread_id && r.verified)) return;
+    const thread = cm.message_thread_id || 0;
+    const hasLink = !!db.links(cfg).find(r=>r.thread===thread);
+    if (isModel) {
+      const res = handleModelCallback(cfg, db, thread, cq.data, hasLink);
+      if (!res) return;
+      if (!res.ok) {
+        if (ctx.api) await ctx.api('answerCallbackQuery',{callback_query_id:cq.id,text:res.toast}).catch(()=>{});
+        return;
+      }
+      if (ctx.api) {
+        await ctx.api('editMessageText',{chat_id:cfg.owner,message_id:cm.message_id,text:res.view.text,
+          ...(res.view.reply_markup?{reply_markup:res.view.reply_markup}:{})}).catch(()=>{});
+        await ctx.api('answerCallbackQuery',{callback_query_id:cq.id,text:res.toast}).catch(()=>{});
+      }
+      return;
+    }
+    const res = selectReasoning(cfg, db, thread, cq.data.slice(10));
+    if (!res.ok) {
+      if (ctx.api) await ctx.api('answerCallbackQuery',{callback_query_id:cq.id,text:'Reasoning option unavailable.'}).catch(()=>{});
+      return;
+    }
+    const view = reasoningPickerMessage(cfg, db, thread, hasLink);
+    if (ctx.api) {
+      await ctx.api('editMessageText',{chat_id:cfg.owner,message_id:cm.message_id,text:view.text,
+        ...(view.reply_markup?{reply_markup:view.reply_markup}:{})}).catch(()=>{});
+      await ctx.api('answerCallbackQuery',{callback_query_id:cq.id,text:'Reasoning: '+(res.choice.effort||'default')}).catch(()=>{});
+    }
+    return;
+  }
   const m = update.message;
   if (!m || m.chat?.type !== 'private' || m.chat.id !== cfg.owner || m.from?.id !== cfg.owner ||
       m.from.is_bot || m.forward_origin || m.via_bot || (typeof m.text !== 'string' && !m.voice)) return;
@@ -211,7 +253,7 @@ export async function handle(ctx, update, now=Date.now()) {
   const topic=db.topics(cfg).find(r=>r.thread===thread && r.verified);
   const chat=cfg.continuity===true && cfg.allowAsk===true && topic && (topic.role==='tasks'||topic.role.startsWith('chat-'));
   if (m.message_thread_id && db.topics(cfg).length && !db.topics(cfg).some(r=>r.thread===m.message_thread_id && r.verified)) return;
-  if(chat && text==='/help')return '/new · /session · /unlink · /status · /confirm · /cancel. Type to continue. Busy sessions do not accept additional commands.';
+  if(chat && text==='/help')return '/model · /reasoning · /new · /session · /unlink · /status · /confirm · /cancel. Type to continue. Busy sessions do not accept additional commands.';
   if(chat && text==='/cancel') {ctx.pending?.delete(thread);return 'Voice preview cleared. No running task stopped.';}
   if(chat && text==='/new') {
     await newTopic(ctx,'chat-'+update.update_id);return;
@@ -237,10 +279,44 @@ export async function handle(ctx, update, now=Date.now()) {
     await ctx.send('🎙 '+transcript+'\n\n/confirm within 2 min, or type a correction instead.',thread,transcript.length>200);
     ctx.pending.set(thread,{transcript,until:Date.now()+120000});return;
   }
+  if(text==='/model' || text.startsWith('/model ')) {
+    const arg=text.slice(6).trim(), t=thread||0, hasLink=!!db.links(cfg).find(r=>r.thread===t);
+    if(!arg) {
+      const view=pickerMessage(cfg,db,t,hasLink);
+      if(view.reply_markup) { await ctx.send(view.text,thread||'tasks',false,{reply_markup:view.reply_markup}); return; }
+      return view.text;
+    }
+    const parsed=parseModelArgs(arg);
+    if(parsed.error) return parsed.error;
+    if(!parsed.query) {
+      const res=selectReasoning(cfg,db,t,parsed.reasoning);
+      if(!res.ok) return 'Unknown reasoning level. Send /reasoning or choose: '+res.levels.join(', ')+', reset';
+      return 'Reasoning set to '+(res.choice.effort||'Aside default')+(hasLink?'\nLinked session keeps its existing setting until /unlink or /new.':'');
+    }
+    const res=selectModel(cfg,db,t,parsed.query,parsed.reasoning);
+    if(!res.ok) {
+      if(res.error) return res.error;
+      const keys=res.choices.map(c=>c.key).join(', ');
+      return keys ? 'Unknown model. Send /model or choose: default, '+keys : 'No custom models configured. Add "models" in ~/.aside-bridge/config.json.';
+    }
+    const extra=parsed.reasoning!==undefined ? ' (reasoning: '+(res.choice.effort||'default')+')' : '';
+    return 'Model set to '+res.choice.label+extra+(hasLink?'\nLinked session keeps its existing model until /unlink or /new.':'');
+  }
+  if(text==='/reasoning' || text.startsWith('/reasoning ')) {
+    const arg=text.slice(10).trim(), t=thread||0, hasLink=!!db.links(cfg).find(r=>r.thread===t);
+    if(!arg) {
+      const view=reasoningPickerMessage(cfg,db,t,hasLink);
+      await ctx.send(view.text,thread||'tasks',false,{reply_markup:view.reply_markup});
+      return;
+    }
+    const res=selectReasoning(cfg,db,t,arg);
+    if(!res.ok) return 'Unknown reasoning level. Send /reasoning or choose: '+res.levels.join(', ')+', reset';
+    return 'Reasoning set to '+(res.choice.effort||'Aside default')+(hasLink?'\nLinked session keeps its existing setting until /unlink or /new.':'');
+  }
   if(chat && text==='/confirm') {
     const p=ctx.pending?.get(thread);ctx.pending?.delete(thread);
     if(!p || p.until<Date.now())return 'No active preview. Send a new voice note.';
-    return startTurn(ctx,thread,p.transcript,id);
+    return startTurn(ctx,thread,p.transcript,id,resolveModel(cfg,db,thread||0));
   }
   if(chat && (text.startsWith('/run ')))ctx.pending?.delete(thread);
   if (/^(?:예약|\/schedule)(?:\s|$)/u.test(text)) {
@@ -256,7 +332,7 @@ export async function handle(ctx, update, now=Date.now()) {
   if(chat && (text.startsWith('/ask ') || (text && !text.startsWith('/')))) {
     const prompt=text.startsWith('/ask ')?text.slice(5):text;
     check(prompt.length<=3000,'Task too long.');ctx.pending?.delete(thread);
-    return startTurn(ctx,thread,prompt,id);
+    return startTurn(ctx,thread,prompt,id,resolveModel(cfg,db,thread||0));
   }
   let prompt;
   if (text.startsWith('/run ')) {
@@ -266,7 +342,7 @@ export async function handle(ctx, update, now=Date.now()) {
   else if (text.startsWith('/ask ') && cfg.allowAsk===true) prompt=text.slice(5);
   else return hint;
   check(prompt.length<=3000,'Task too long.');
-  return run(ctx, `dm-${cfg.bot}-${update.update_id}`,prompt,m.message_thread_id||'tasks');
+  return run(ctx, `dm-${cfg.bot}-${update.update_id}`,prompt,m.message_thread_id||'tasks',resolveModel(cfg,db,thread||0));
 }
 
 function job(cfg,name) {
@@ -275,7 +351,7 @@ function job(cfg,name) {
   return cfg.jobs[name];
 }
 function poll(api,offset,timeout=25) {
-  return api('getUpdates',{offset,timeout,limit:10,allowed_updates:['message']});
+  return api('getUpdates',{offset,timeout,limit:10,allowed_updates:['message','callback_query']});
 }
 export function scheduleList(db) {
   return db.schedules().map(x=>x.name+' '+x.time+' '+x.zone).join('\n') || 'No built-in schedules.';
@@ -475,7 +551,7 @@ export function plan(owner,name,time,zone,provider) {
 async function main([action,...args]) {
   if(!windows) process.umask(0o077);
   if (!action || action==='help') {
-    console.log('node install.mjs --check | node install.mjs | node bridge.mjs topics setup | topics list | topics test | topics bind ROLE THREAD_ID | link SESSION_ID THREAD_ID | auto help | auto add TASK RULE | auto list | auto all | auto history ID | auto edit ID RULE | auto pause/resume/cancel ID | schedule add TASK HH:MM [ZONE] | schedule list | schedule remove TASK | schedulers | bot | plan mac TASK HH:MM | doctor | run TASK | daily TASK ZONE | plan systemd|codex|hermes|paseo TASK HH:MM ZONE [PROVIDER] | status | resolve ID inspected'); return;
+    console.log('node install.mjs --check | node install.mjs | node bridge.mjs topics setup | topics list | topics test | topics bind ROLE THREAD_ID | link SESSION_ID THREAD_ID | models | auto help | auto add TASK RULE | auto list | auto all | auto history ID | auto edit ID RULE | auto pause/resume/cancel ID | schedule add TASK HH:MM [ZONE] | schedule list | schedule remove TASK | schedulers | bot | plan mac TASK HH:MM | doctor | run TASK | daily TASK ZONE | plan systemd|codex|hermes|paseo TASK HH:MM ZONE [PROVIDER] | status | resolve ID inspected'); return;
   }
   if(action==='auto' && (!args.length || args[0]==='help')) {
     console.log('node bridge.mjs auto add TASK RULE | list | all | history ID | edit ID RULE | pause ID | resume ID | cancel ID\nExample: node bridge.mjs auto add example "내일 오전 9시"\nAllowlisted reads only. See MAC-SCHEDULES.md.'); return;
@@ -532,6 +608,7 @@ async function main([action,...args]) {
       check(args.length>0,'Use topics list | setup | test | bind ROLE THREAD_ID');
       console.log(await connectTopics(api,cfg,db,...args));
     }
+    else if(action==='models') console.log(modelsSummary(cfg,db));
     else if(action==='status') console.log(db.latest() || 'No runs yet.');
     else if(action==='doctor') {
       console.log(schedulers());
