@@ -1,5 +1,7 @@
 # Aside Bridge
 
+**Mac v2:** [Standalone scheduling guide (Korean)](MAC-SCHEDULES.md). Use `node bridge.mjs auto help` for new allowlisted read jobs. One optional `node mac-agent.mjs install` starts the listener at login. No automatic migration. The older daily commands below remain for compatibility.
+
 Run a local Aside task from a private Telegram bot on **Windows or Mac**. Separate conversations, scheduled reports and problems into three topics. No extra scheduler required.
 
 [한국어 안내](README.ko.md) · [Installation skill](SKILL.md) · [MIT](LICENSE)
@@ -25,7 +27,7 @@ No npm packages, incoming ports or shared manager bot. This is an independent in
 
 ```text
 node install.mjs --check
-node --test bridge.test.mjs
+node --test *.test.mjs
 node install.mjs
 ```
 
@@ -45,7 +47,7 @@ Restart with `node bridge.mjs bot`. Keep exactly one listener running. Ctrl+C st
 
 ## Continue the same conversation on two screens
 
-**Opt in, not a migration.** Stop the old listener, update the existing checkout, run `node install.mjs --check` and `node --test bridge.test.mjs`, then rerun `node install.mjs` in a private terminal. Keep the same bot, account, state folder and schedules. Accept conversation mode only for a dedicated private bot. It enables `continuity` and `allowAsk`: ordinary text can instruct a signed-in browser. `shareAnswers` (full replies) and `syncTitles` (shortened topic names) are separate choices. Both can disclose sensitive content. No titles or replies are exported from unrelated sessions.
+**Opt in, not a migration.** Stop the old listener, update the existing checkout, run `node install.mjs --check` and `node --test *.test.mjs`, then rerun `node install.mjs` in a private terminal. Keep the same bot, account, state folder and schedules. Accept conversation mode only for a dedicated private bot. It enables `continuity` and `allowAsk`: ordinary text can instruct a signed-in browser. `shareAnswers` (full replies) and `syncTitles` (shortened topic names) are separate choices. Both can disclose sensitive content. No titles or replies are exported from unrelated sessions.
 
 1. Start **one** listener. Type a harmless request in **Direct tasks**. `/session` gives the Aside ID. Open that session on the desktop and continue there. A new final answer returns to the linked topic, or a completion notice if sharing is off. Return to Telegram and type another message to resume. No history import or extra summarization model.
 2. Send `/new` in a conversation to create another verified topic. If creation is uncertain, inspect `node bridge.mjs topics list` and use `topics bind chat-N THREAD_ID` with the reported role. Do not repeat creation blindly.
@@ -86,7 +88,7 @@ Treat `allowAsk` as granting your Telegram account access to a signed-in agent. 
 
 ## Run daily at 09:00
 
-Check existing and paused jobs first. Use one scheduler per task. Use an existing working system timer, Paseo, Hermes or OS scheduler first. Otherwise check Codex Automations, then use the built-in clock. Never register an Aside Routine. `node bridge.mjs plan systemd example 09:00 UTC` and `plan codex example 09:00 UTC` print handoff instructions only. A remote timer needs an existing authorized route to the paired desktop; do not move the bot or credentials. Detection checks commands, not service health.
+Check existing and paused jobs first. Use one scheduler per task. For legacy daily jobs use an existing working system timer, Paseo, Hermes or OS scheduler first. Otherwise check Codex Automations, then use the built-in clock. Never register an Aside Routine. `node bridge.mjs plan systemd example 09:00 UTC` and `plan codex example 09:00 UTC` print handoff instructions only. A remote timer needs an existing authorized route to the paired desktop; do not move the bot or credentials. Detection checks commands, not service health.
 
 ### Built in: Windows and macOS
 
@@ -152,4 +154,4 @@ Point your local agent at [SKILL.md](SKILL.md) in this checkout, or add the chec
 
 ## Verification scope
 
-`node --test bridge.test.mjs` uses a temporary home, fake CLI, mock Telegram and simulated Hermes launcher. No live bot or account is needed. The Paseo plan is syntax-tested. On Mac, the LaunchAgent plist is validated with plutil and registration is simulated. Real credentials, authorization prompts, model access and scheduled delivery must be checked on your machine. Windows paths and command generation are covered by offline tests; native Windows and live bot delivery are not certified.
+`node --test *.test.mjs` uses a temporary home, fake CLI, mock Telegram and simulated Hermes launcher. No live bot or account is needed. The Paseo plan is syntax-tested. On Mac, the LaunchAgent plist is validated with plutil and registration is simulated. Real credentials, authorization prompts, model access and scheduled delivery must be checked on your machine. Windows paths and command generation are covered by offline tests; native Windows and live bot delivery are not certified.

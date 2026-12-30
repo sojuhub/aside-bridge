@@ -2,6 +2,10 @@
 
 Windows와 Mac에서 Telegram 개인 봇으로 내 컴퓨터의 Aside를 실행합니다. **Hermes나 Paseo는 따로 설치할 필요가 없습니다.**
 
+## Mac 신규 예약
+
+[Mac 예약 v2 사용법](MAC-SCHEDULES.md)에서 일회성·주기·조건부 조회와 로그인 자동 시작을 설정할 수 있습니다. 이전 일일 예약과 동시에 등록하지 마세요.
+
 ## 가장 쉬운 시작 방법
 
 아래 문장을 복사해 Aside에 보내세요.
@@ -18,7 +22,7 @@ Windows와 Mac에서 Telegram 개인 봇으로 내 컴퓨터의 Aside를 실행�
 
 ```text
 node install.mjs --check
-node --test bridge.test.mjs
+node --test *.test.mjs
 node install.mjs
 ```
 
@@ -48,7 +52,7 @@ node install.mjs
 
 ## Telegram과 Aside에서 같은 대화 이어가기
 
-기존 수신기를 멈추고 설치 폴더를 업데이트하세요. `node install.mjs --check`와 `node --test bridge.test.mjs`를 실행한 뒤 개인 터미널에서 `node install.mjs`를 다시 실행하세요. 봇과 설정 폴더, 기존 예약은 그대로 둡니다. 대화 모드를 선택하면 `continuity`와 `allowAsk`가 켜져 일반 메시지로 로그인된 브라우저에 작업을 지시할 수 있습니다. 답변 전체 공유(`shareAnswers`)와 토픽 제목 동기화(`syncTitles`)는 따로 선택합니다. 제목도 민감한 내용을 포함할 수 있습니다.
+기존 수신기를 멈추고 설치 폴더를 업데이트하세요. `node install.mjs --check`와 `node --test *.test.mjs`를 실행한 뒤 개인 터미널에서 `node install.mjs`를 다시 실행하세요. 봇과 설정 폴더, 기존 예약은 그대로 둡니다. 대화 모드를 선택하면 `continuity`와 `allowAsk`가 켜져 일반 메시지로 로그인된 브라우저에 작업을 지시할 수 있습니다. 답변 전체 공유(`shareAnswers`)와 토픽 제목 동기화(`syncTitles`)는 따로 선택합니다. 제목도 민감한 내용을 포함할 수 있습니다.
 
 1. 수신기 **하나만** 실행하고 Direct tasks에 간단한 질문을 보내세요. `/session`으로 ID를 확인하고 같은 대화를 Aside에서 이어가세요. 새 답변은 연결된 토픽에만 돌아옵니다. 공유가 꺼져 있으면 완료 알림만 옵니다.
 2. 새 대화는 `/new`로 토픽을 만든 뒤 그 안에서 시작합니다. 생성 결과가 불분명하면 다시 만들지 말고 `node bridge.mjs topics list`에서 역할을 확인한 뒤 `topics bind chat-N THREAD_ID`로 연결하세요.
@@ -62,7 +66,7 @@ node install.mjs
 
 음성 메시지(최대 5분·12MiB)는 먼저 전사문으로 돌아옵니다. 2분 안에 같은 토픽에서 `/confirm`으로 실행하거나 `/cancel`로 취소하세요. 정정한 문장을 입력하면 그 문장으로 실행합니다. 토픽별 최신 전사문만 메모리에 보관하고 재시작하면 사라집니다. 3,000자를 넘으면 실행하지 않습니다. 오디오는 처리 후 임시 폴더에서 삭제합니다. 답변 공유를 꺼도 음성과 전사문은 Telegram에 남으니 비밀정보를 말하지 마세요. 설정에서 `voice`를 제거하고 다시 시작하면 꺼집니다.
 
-## 매일 오전 9시 예약하기
+## 이전 방식: 매일 오전 9시 예약하기
 
 이미 가동 중인 시스템 타이머·Paseo·Hermes·운영체제 예약을 우선합니다. 없다면 Codex Automations를 확인하고, 그것도 없으면 내장 예약을 사용합니다. Aside 자체 루틴은 등록하지 않습니다. `node bridge.mjs plan systemd example 09:00 UTC` 또는 `plan codex example 09:00 UTC`는 인계용 안내만 출력합니다. 원격 타이머는 기존에 승인된 데스크톱 실행 경로가 있을 때만 사용하세요.
 

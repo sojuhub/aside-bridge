@@ -1,3 +1,5 @@
+import {createEngine} from './engine.mjs';
+import {manage,scheduleReply,startClock} from './automation.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -18,7 +20,7 @@ const keyFile = join(root, 'bot.key');
 const script = fileURLToPath(import.meta.url);
 const taskName = /^[a-z][a-z0-9-]{0,39}$/;
 const privatePath = p => windows || !(statSync(p).mode & 0o077);
-const hint = '/jobs • /schedules • /run example • /status • /ask <task> (opt-in)';
+const hint = '/schedule help • /jobs • /schedules • /run example • /status • /ask <task> (opt-in)';
 class Notice extends Error {}
 function check(ok, msg) { if (!ok) throw new Notice(msg); }
 function safe(err) { return err instanceof Notice ? err.message : 'Unexpected error. Check your local setup; no automatic replay.'; }
@@ -32,7 +34,9 @@ export function ledger(path) {
       PRIMARY KEY(bot,owner,role), UNIQUE(bot,owner,thread));
     CREATE TABLE IF NOT EXISTS schedules (name TEXT PRIMARY KEY, time TEXT NOT NULL, zone TEXT NOT NULL, created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS offsets (bot INTEGER PRIMARY KEY, next INTEGER);`);
+  const engine=createEngine(db);
   return {
+    engine,
     ...sessionStore(db),
     topics: cfg => db.prepare('SELECT role,thread,verified FROM topics WHERE bot=? AND owner=?').all(cfg.bot,cfg.owner),
     reserve: (cfg,role) => db.prepare('INSERT OR IGNORE INTO topics(bot,owner,role) VALUES (?,?,?)').run(cfg.bot,cfg.owner,role).changes,
@@ -41,6 +45,7 @@ export function ledger(path) {
     add(name,time,zone,now=Date.now()) {
       check(typeof name==='string' && taskName.test(name) && /^([01]\d|2[0-3]):[0-5]\d$/.test(time),'Expected task and HH:MM (24h).');
       dateKey(name,zone);
+      check(!engine.owns(name),'This task already has a v2 schedule.');
       const out=db.prepare('INSERT OR IGNORE INTO schedules VALUES (?,?,?,?)').run(name,time,zone,now);
       if (!out.changes) {
         const old=db.prepare('SELECT time,zone FROM schedules WHERE name=?').get(name);
@@ -76,7 +81,11 @@ export function telegram(token, request=fetch) {
         body:JSON.stringify(body), signal:AbortSignal.timeout(40000)
       });
       const data = await res.json();
-      if (!res.ok || !data.ok) throw new Notice(`Telegram ${method} failed (${res.status}). Check the bot and existing pollers.`);
+      if (!res.ok || !data.ok) {
+        const error=new Notice(`Telegram ${method} failed (${res.status}). Check the bot and existing pollers.`);
+        error.definitelyRejected=data.ok===false && data.error_code===429;
+        throw error;
+      }
       return data.result;
     } catch (e) {
       if (e instanceof Notice) throw e;
@@ -234,7 +243,11 @@ export async function handle(ctx, update, now=Date.now()) {
     return startTurn(ctx,thread,p.transcript,id);
   }
   if(chat && (text.startsWith('/run ')))ctx.pending?.delete(thread);
-  if (text==='/schedules') return scheduleList(db);
+  if (/^(?:예약|\/schedule)(?:\s|$)/u.test(text)) {
+    if(!Number.isSafeInteger(update.update_id))return;
+    return scheduleReply(ctx,text.replace(/^(?:예약|\/schedule)\s*/u,''),{thread,now,event:update.update_id});
+  }
+  if (text==='/schedules') return [scheduleList(db),scheduleReply(ctx,'목록')].join('\n').slice(0,3800);
   if (text==='/jobs') return Object.keys(cfg.jobs).join(', ') || 'No tasks configured.';
   if (text==='/status') {
     const last=db.latest();
@@ -246,7 +259,10 @@ export async function handle(ctx, update, now=Date.now()) {
     return startTurn(ctx,thread,prompt,id);
   }
   let prompt;
-  if (text.startsWith('/run ')) prompt = job(cfg,text.slice(5));
+  if (text.startsWith('/run ')) {
+    if(db.engine.owns(text.slice(5)))return 'Existing v2 schedule. Check /schedules.';
+    prompt = job(cfg,text.slice(5));
+  }
   else if (text.startsWith('/ask ') && cfg.allowAsk===true) prompt=text.slice(5);
   else return hint;
   check(prompt.length<=3000,'Task too long.');
@@ -330,6 +346,8 @@ async function setup(binary,account) {
       const m=u.message;
       if (Date.now()>until || m?.chat?.type!=='private' || m.from?.id!==m.chat.id || m.from.is_bot || m.forward_origin || m.text!==`/start ${nonce}`) continue;
       const cfg={owner:m.from.id, bot:bot.id, aside:binary,account,allowAsk:false,shareAnswers:false,
+        timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,
+        automation:{example:{mode:'read',owner:'bridge',alias:'예제 확인',check:'answer',expected:'Example Domain'}},
         jobs:{example:'Visit https://example.com and tell me only the page heading. Do not change anything.'}};
       const db=ledger(join(root,'state.db'));
       db.advance(bot.id,offset); db.close();
@@ -376,11 +394,12 @@ export function schedulers() {
   const mac=process.platform==='darwin' && existsSync('/bin/launchctl');
   const zone=Intl.DateTimeFormat().resolvedOptions().timeZone||'YOUR_IANA_ZONE';
   return [
+    mac && 'Mac v2: node bridge.mjs auto help | node mac-agent.mjs preview | MAC-SCHEDULES.md. No external scheduler required.',
     `Optional tools on PATH (not a service check): Hermes ${hermes?'found':'not found'}, Paseo ${paseo?'found':'not found'}.`,
     'Keep the current owner first. Check active system timers, Paseo, Hermes and OS jobs before creating anything.',
     systemd && 'systemctl found: verify systemctl --user list-timers --all and a working route to the desktop. Do not install Aside on a headless scheduler.',
     codex && 'Codex CLI found: only use Codex Automations if independently available and no existing scheduler is suitable. CLI presence alone is insufficient.',
-    'Daily options after pairing (schedule add registers immediately): choose only ONE. Keep existing schedules in place.',
+    'Legacy daily options after pairing (schedule add registers immediately): choose only ONE. Keep existing schedules in place.',
     hermes && `Hermes: node bridge.mjs plan hermes example 09:00 ${zone}`,
     paseo && `Paseo: node bridge.mjs plan paseo example 09:00 ${zone} codex (replace codex with your provider)`,
     mac && `Built into macOS (${zone}, no extra install): node bridge.mjs plan mac example 09:00`,
@@ -456,7 +475,10 @@ export function plan(owner,name,time,zone,provider) {
 async function main([action,...args]) {
   if(!windows) process.umask(0o077);
   if (!action || action==='help') {
-    console.log('node install.mjs --check | node install.mjs | node bridge.mjs topics setup | topics list | topics test | topics bind ROLE THREAD_ID | link SESSION_ID THREAD_ID | schedule add TASK HH:MM [ZONE] | schedule list | schedule remove TASK | schedulers | bot | plan mac TASK HH:MM | doctor | run TASK | daily TASK ZONE | plan systemd|codex|hermes|paseo TASK HH:MM ZONE [PROVIDER] | status | resolve ID inspected'); return;
+    console.log('node install.mjs --check | node install.mjs | node bridge.mjs topics setup | topics list | topics test | topics bind ROLE THREAD_ID | link SESSION_ID THREAD_ID | auto help | auto add TASK RULE | auto list | auto all | auto history ID | auto edit ID RULE | auto pause/resume/cancel ID | schedule add TASK HH:MM [ZONE] | schedule list | schedule remove TASK | schedulers | bot | plan mac TASK HH:MM | doctor | run TASK | daily TASK ZONE | plan systemd|codex|hermes|paseo TASK HH:MM ZONE [PROVIDER] | status | resolve ID inspected'); return;
+  }
+  if(action==='auto' && (!args.length || args[0]==='help')) {
+    console.log('node bridge.mjs auto add TASK RULE | list | all | history ID | edit ID RULE | pause ID | resume ID | cancel ID\nExample: node bridge.mjs auto add example "내일 오전 9시"\nAllowlisted reads only. See MAC-SCHEDULES.md.'); return;
   }
   if(action==='schedulers') { console.log(schedulers()); return; }
   mkdirSync(root,{recursive:true,mode:0o700});
@@ -467,6 +489,13 @@ async function main([action,...args]) {
   const cfg=JSON.parse(readFileSync(settings,'utf8'));
   check(Number.isSafeInteger(cfg.owner) && cfg.owner>0 && Number.isSafeInteger(cfg.bot) && cfg.bot>0 &&
     isAbsolute(cfg.aside) && cfg.account && cfg.jobs,'Invalid configuration.');
+  if(action==='auto') {
+    const db=ledger(join(root,'state.db'));
+    try {console.log(manage({cfg,db},args.join(' ')));}
+    catch(error){throw new Notice(error.message);}
+    finally {db.close();}
+    return;
+  }
   if(action==='schedule' || action==='plan') {
     const db=ledger(join(root,'state.db'));
     try {
@@ -477,7 +506,7 @@ async function main([action,...args]) {
         else check(op==='list' && args.length===1,'Use schedule list | add TASK HH:MM [ZONE] | remove TASK');
         console.log(scheduleList(db)); return;
       }
-      check(!db.schedules().some(row=>row.name===name),'This task already has a built-in schedule.');
+      check(!db.engine.owns(name) && !db.schedules().some(row=>row.name===name),'This task already has a built-in schedule.');
     } finally { db.close(); }
   }
   if(action==='plan') {
@@ -514,8 +543,12 @@ async function main([action,...args]) {
       db.finish(args[0],'reviewed');
       for(const row of db.links(cfg))if(row.run===args[0]){row.run=null;row.progress=null;db.save(cfg,row);}
       console.log('Closed without replay.');
-    } else if(action==='bot') await listen(ctx,api);
+    } else if(action==='bot') {
+      const stopClock=startClock(ctx);
+      try { await listen(ctx,api); } finally { await stopClock(); }
+    }
     else if(action==='run' || action==='daily') {
+      check(!db.engine.owns(args[0]),'Existing v2 schedule. Check auto list; no manual or external replay.');
       const prompt=job(cfg,args[0]);
       const id=action==='daily' ? dateKey(...args.slice(0,2)) : `manual-${randomBytes(8).toString('hex')}`;
       try {
