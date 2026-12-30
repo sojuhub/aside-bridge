@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {createEngine} from './engine.mjs';
 import {parseRule} from './rules.mjs';
 
@@ -138,9 +141,6 @@ test('unmet outside until, ambiguous callback or invalid result stops dispatch',
 });
 
 test('competing connections respect account lease; stale completion cannot overwrite unknown',async t=>{
-  const {mkdtempSync,rmSync}=await import('node:fs');
-  const {tmpdir}=await import('node:os');
-  const {join}=await import('node:path');
   const dir=mkdtempSync(join(tmpdir(),'bridge-engine-'));
   const open=()=>new DatabaseSync(join(dir,'test.db'));
   const first=open(),second=open();
@@ -233,4 +233,29 @@ test('clock is refreshed across slow callbacks before dispatch and independent r
   assert.equal(a.finishedAt,nextAt+6*minute);
   assert.equal(a.notifyAt,nextAt+8*minute);
   assert.equal(b.notifyAt,nextAt+9*minute);
+});
+
+test('a safe retry cannot extend the grace period of a one-off',async t=>{
+  const {e,handlers,executions,reports}=fixture(t);
+  const {nextAt}=e.add(spec(),start);
+  await e.tick(nextAt+5*minute,{...handlers,execute:()=>({status:'retryable'})});
+  await e.tick(nextAt+6*minute,handlers);
+  assert.equal(executions.length,0);
+  assert.equal(e.history('A')[0].attempts,1);
+  assert.deepEqual(reports.map(([,r])=>r.status),['missed']);
+  assert.equal(e.list()[0].state,'held');
+});
+
+test('if a slow attempt spans a due time the newest slot supersedes the old retry',async t=>{
+  const {e,handlers,executions}=fixture(t);
+  const input=spec(until);
+  input.rule.maxRuns=2;
+  delete input.rule.expiresAt;
+  e.add(input,start);
+  let now=start;
+  await e.tick(start,{...handlers,clock:()=>now,execute:()=>{now=at(10);return {status:'retryable'};}});
+  await e.tick(at(11),handlers);
+  assert.deepEqual(executions.map(([,r])=>r.dueAt),[at(10)]);
+  assert.deepEqual(e.history('A').map(r=>r.status),['verified','missed']);
+  assert.equal(e.list()[0].state,'completed');
 });
