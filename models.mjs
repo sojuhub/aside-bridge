@@ -346,8 +346,13 @@ export function selectReasoning(cfg, db, thread = 0, query) {
 export function pickerMessage(cfg, db, thread = 0, hasLink = false, viewState = null) {
   const items = catalog(cfg);
   const current = resolveModel(cfg, db, thread);
-  const detail = current.model && current.label !== current.model ? ` (${current.model})` : '';
-  const effortText = current.effort ? `${EFFORT_LABELS[current.effort]} (${current.effortSource})` : 'Aside default';
+  const { asideDefault } = syncAsideModels(cfg);
+  const detail = current.model && current.label !== current.model
+    ? ` (${current.model})`
+    : (current.source === 'aside-default' && asideDefault?.model ? ` (${asideDefault.model})` : '');
+  const effortText = current.effort
+    ? `${EFFORT_LABELS[current.effort]} (${current.effortSource})`
+    : (asideDefault?.effort ? `Aside default (${EFFORT_LABELS[asideDefault.effort]})` : 'Aside default');
   const lines = [`Model: ${current.label}${detail}`, `Reasoning: ${effortText}`];
   if (hasLink) lines.push('Linked session keeps its existing model until /unlink or /new.');
   if (!items.length) {
@@ -457,11 +462,15 @@ export function handleModelCallback(cfg, db, thread, data, hasLink = false) {
 
 export function reasoningPickerMessage(cfg, db, thread = 0, hasLink = false) {
   const current = resolveModel(cfg, db, thread);
-  const label = current.effort ? EFFORT_LABELS[current.effort] : 'Aside default';
+  const { asideDefault } = syncAsideModels(cfg);
+  const label = current.effort
+    ? EFFORT_LABELS[current.effort]
+    : (asideDefault?.effort ? `Aside default · ${EFFORT_LABELS[asideDefault.effort]}` : 'Aside default');
   const scope = current.effortSource === 'topic' ? 'topic override'
     : current.effortSource === 'model' ? 'model preset'
     : current.effortSource === 'config' ? 'config default' : 'Aside default';
-  const lines = [`Reasoning: ${label} (${scope})`, `Model: ${current.label}`];
+  const modelDetail = current.source === 'aside-default' && asideDefault?.model ? ` (${asideDefault.model})` : '';
+  const lines = [`Reasoning: ${label} (${scope})`, `Model: ${current.label}${modelDetail}`];
   if (hasLink) lines.push('Linked session keeps its existing setting until /unlink or /new.');
   lines.push('Tap a level below or send /reasoning <level>.');
   const grid = [
@@ -484,9 +493,16 @@ export function modelsSummary(cfg, db) {
   const items = catalog(cfg);
   const groups = groupByProvider(items);
   const def = resolveModel(cfg, db, 0);
+  const { asideDefault } = syncAsideModels(cfg);
+  const modelDetail = def.model
+    ? ' (' + def.model + ')'
+    : (def.source === 'aside-default' && asideDefault?.model ? ' (' + asideDefault.model + ')' : '');
+  const effortDetail = def.effort
+    ? def.effort + ' (' + def.effortSource + ')'
+    : (asideDefault?.effort ? 'Aside default (' + asideDefault.effort + ')' : 'Aside default');
   const lines = [
-    `Default model: ${def.label}${def.model ? ' (' + def.model + ')' : ''}`,
-    `Default reasoning: ${def.effort ? def.effort + ' (' + def.effortSource + ')' : 'Aside default'}`
+    `Default model: ${def.label}${modelDetail}`,
+    `Default reasoning: ${effortDetail}`
   ];
   if (groups.length) {
     lines.push(`Available (${items.length}): ` + groups.map(g => `${g.provider}(${g.items.length})`).join(', '));

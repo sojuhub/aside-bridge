@@ -309,9 +309,15 @@ test('live Aside sync reads ~/.aside/u/<N> providers and 2-step provider->model 
     '["models","provider-catalog","openai-codex"]': { value: { models: [{ id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra' }], visibleModelIds: ['gpt-6.3-astra'] } },
     '["models","provider-catalog","anthropic"]': { value: { models: [{ id: 'claude-opus-5-6', name: 'Claude Opus 5.6' }], visibleModelIds: ['claude-opus-5-6'] } }
   }));
+  writeFileSync(join(acct, 'settings.json'), JSON.stringify({
+    defaultModel: { provider: 'my-hub', modelId: 'group/m1', thinkingLevel: 'low', speed: 'standard' }
+  }));
 
   const c = fixture(t, ':memory:', { syncAsideModels: true, asideHome: dir, models: [] });
   await handle(c, dm('/model', {}, 100));
+  assert.match(c.sent[0].text, /Model: Aside default \(my-hub\/group\/m1\)/);
+  assert.match(c.sent[0].text, /Reasoning: Aside default \(Low\)/);
+  assert.deepEqual(modelFlags(resolveModel(c.cfg, c.db, 0)), []);
   const rootBtns = c.sent[0].extra.reply_markup.inline_keyboard.flat();
   assert.ok(rootBtns.some(b => b.text === 'my-hub (10)' && b.callback_data === 'mp:0:0'));
   assert.ok(rootBtns.some(b => b.text === 'openai-codex (1)' && b.callback_data === 'mp:1:0'));
